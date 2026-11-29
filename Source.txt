@@ -1,0 +1,1877 @@
+use crate::models::{ChatRequest, ChatResponse, Message};
+
+pub fn send_chat_request(
+    url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[Message],
+) -> Result<String, String> {
+    let client = reqwest::blocking::Client::new();
+    let body = ChatRequest {
+        model: model.to_string(),
+        messages: messages.to_vec(),
+    };
+
+    let res = client
+        .post(url)
+        .bearer_auth(api_key)
+        .json(&body)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json::<ChatResponse>());
+
+    match res {
+        Ok(data) => {
+            if let Some(choice) = data.choices.first() {
+                // Safely extract text from serde_json::Value content
+                let text = match &choice.message.content {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+
+                if text.trim().is_empty() {
+                    Err("Received an empty response from the model.".to_string())
+                } else {
+                    Ok(text)
+                }
+            } else {
+                Err("No response choices returned from API.".to_string())
+            }
+        }
+        Err(e) => Err(format!("API request failed: {}", e)),
+    }
+}
+pub mod models;
+pub mod storage;
+pub mod api;mod api;
+mod models;
+mod storage;
+mod ui;
+
+fn main() {
+    ui::run_app();
+}
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Message {
+    pub role: String,
+    pub content: Value, // Supports both String and multimodal arrays
+}
+
+#[derive(Serialize, Debug)]
+pub struct ChatRequest {
+    pub model: String,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct ChatResponse {
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Choice {
+    pub message: Message,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SavedData {
+    pub api_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub messages: Vec<Message>,
+}
+
+impl Default for SavedData {
+    fn default() -> Self {
+        Self {
+            api_url: "https://api.openai.com/v1/chat/completions".to_owned(),
+            api_key: String::new(),
+            model: "gpt-4o-mini".to_owned(),
+            messages: vec![Message {
+                role: "system".to_owned(),
+                content: Value::String("You are Custard, a lightweight AI assistant built in Rust.".to_owned()),
+            }],
+        }
+    }
+}use crate::models::SavedData;
+use std::fs;
+use std::path::PathBuf;
+
+pub fn storage_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|mut dir| {
+        dir.push("custard");
+        let _ = fs::create_dir_all(&dir);
+        dir.push("data.json");
+        dir
+    })
+}
+
+pub fn save_to_disk(data: &SavedData) {
+    if let Some(path) = storage_path() {
+        if let Ok(json) = serde_json::to_string_pretty(data) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
+
+pub fn load_from_disk() -> SavedData {
+    storage_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default()
+}use crate::api::send_chat_request;
+use crate::models::Message;
+use crate::storage::{load_from_disk, save_to_disk};
+use fltk::{
+    app,
+    button::Button,
+    dialog,
+    enums::{Color, Font},
+    frame::Frame,
+    group::{Flex, FlexType, Group, Tabs},
+    input::{Input, SecretInput},
+    menu::Choice as MenuChoice,
+    prelude::*,
+    text::{TextBuffer, TextDisplay, TextEditor},
+    window::Window,
+};
+use serde_json::json;
+use std::fs;
+use std::thread;
+
+#[derive(Clone, Copy)]
+struct ThemePalette {
+    bg: Color,
+    panel: Color,
+    input: Color,
+    text: Color,
+    muted: Color,
+    border: Color,
+    accent: Color,
+    button: Color,
+    button_text: Color,
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::from_rgb(r, g, b)
+}
+
+// Ten refined Ghibli × Touhou-inspired Custard themes.
+fn palette_for(index: i32) -> ThemePalette {
+    let (bg, panel, input, text, muted, border, accent, button, button_text) =
+        match index {
+            // 0 — Hakurei Serenity
+            0 => (
+                (42, 40, 57), (53, 50, 71), (64, 61, 83),
+                (239, 232, 244), (183, 174, 198), (91, 83, 112),
+                (207, 174, 231), (139, 79, 104), (255, 247, 250),
+            ),
+
+            // 1 — Spring of the Valley
+            1 => (
+                (244, 239, 222), (232, 228, 207), (255, 251, 239),
+                (66, 79, 59), (116, 126, 101), (194, 193, 163),
+                (104, 145, 91), (91, 135, 83), (255, 255, 245),
+            ),
+
+            // 2 — Eternal Night
+            2 => (
+                (23, 27, 50), (32, 37, 65), (43, 49, 78),
+                (229, 230, 247), (157, 164, 194), (75, 82, 119),
+                (172, 159, 235), (91, 80, 151), (255, 252, 255),
+            ),
+
+            // 3 — Grave of the Fireflies
+            3 => (
+                (233, 217, 203), (222, 200, 185), (247, 232, 217),
+                (77, 58, 53), (133, 105, 94), (185, 154, 137),
+                (174, 102, 88), (151, 83, 76), (255, 246, 232),
+            ),
+
+            // 4 — The Sea of Ponyo
+            4 => (
+                (221, 243, 239), (203, 232, 229), (242, 252, 246),
+                (43, 78, 85), (100, 135, 139), (158, 205, 201),
+                (54, 157, 170), (43, 130, 149), (255, 255, 250),
+            ),
+
+            // 5 — Forest of Magic
+            5 => (
+                (52, 58, 43), (65, 73, 52), (79, 88, 63),
+                (239, 233, 207), (181, 183, 143), (105, 116, 79),
+                (224, 184, 91), (142, 112, 53), (255, 250, 225),
+            ),
+
+            // 6 — Forest Spirit
+            6 => (
+                (229, 235, 217), (215, 225, 201), (245, 247, 232),
+                (54, 75, 56), (111, 132, 105), (174, 192, 153),
+                (103, 143, 91), (81, 120, 77), (255, 255, 242),
+            ),
+
+            // 7 — Howl's Golden Autumn
+            7 => (
+                (241, 225, 199), (231, 209, 177), (250, 240, 218),
+                (83, 59, 44), (139, 105, 77), (196, 164, 128),
+                (194, 128, 56), (159, 91, 43), (255, 248, 229),
+            ),
+
+            // 8 — Hakugyokurou
+            8 => (
+                (240, 232, 245), (228, 215, 238), (250, 245, 252),
+                (75, 59, 89), (133, 111, 151), (193, 174, 204),
+                (181, 127, 180), (144, 94, 153), (255, 250, 255),
+            ),
+
+            // 9 — Kiki's Afternoon
+            _ => (
+                (247, 233, 224), (237, 216, 204), (255, 246, 237),
+                (83, 57, 54), (142, 105, 98), (206, 171, 154),
+                (205, 112, 112), (169, 83, 91), (255, 250, 242),
+            ),
+        };
+
+    ThemePalette {
+        bg: rgb(bg.0, bg.1, bg.2),
+        panel: rgb(panel.0, panel.1, panel.2),
+        input: rgb(input.0, input.1, input.2),
+        text: rgb(text.0, text.1, text.2),
+        muted: rgb(muted.0, muted.1, muted.2),
+        border: rgb(border.0, border.1, border.2),
+        accent: rgb(accent.0, accent.1, accent.2),
+        button: rgb(button.0, button.1, button.2),
+        button_text: rgb(button_text.0, button_text.1, button_text.2),
+    }
+}
+
+#[derive(Clone)]
+enum MessageAction {
+    ApiResult(Result<String, String>),
+}
+
+pub fn run_app() {
+    let data = load_from_disk();
+
+    let app = app::App::default().with_scheme(app::Scheme::Gtk);
+    let mut wind = Window::default()
+        .with_size(950, 650)
+        .with_label("Custard - Lightweight AI Chat & IDE");
+
+    // Main Tabs Container
+    let mut tabs = Tabs::default().with_size(950, 650);
+
+    // ==========================================
+    // TAB 1: CHAT WORKSPACE
+    // ==========================================
+    let mut chat_group = Group::default().with_size(950, 610).with_label("💬 Chat");
+    
+    let mut outer_flex = Flex::default()
+        .with_size(930, 590)
+        .with_pos(10, 35)
+        .with_type(FlexType::Row);
+    outer_flex.set_spacing(10);
+
+    // --- LEFT SIDEBAR: SETTINGS & THEMES ---
+    let mut sidebar = Flex::default()
+        .with_size(260, 590)
+        .with_type(FlexType::Column);
+    sidebar.set_spacing(8);
+
+    let sidebar_title = Frame::default()
+        .with_label("🍮 Custard Settings")
+        .with_align(fltk::enums::Align::Center | fltk::enums::Align::Inside);
+
+    let theme_label = Frame::default().with_label("Theme:");
+    let mut theme_choice = MenuChoice::default();
+    theme_choice.add_choice(
+        "Hakurei Serenity|Spring of the Valley|Eternal Night|\
+         Grave of the Fireflies|The Sea of Ponyo|Forest of Magic|\
+         Forest Spirit|Howl's Golden Autumn|Hakugyokurou|Kiki's Afternoon"
+    );
+    theme_choice.set_value(0);
+
+    let url_label = Frame::default().with_label("API Endpoint URL:");
+    let url_input = Input::default();
+    url_input.set_value(&data.api_url);
+
+    let key_label = Frame::default().with_label("API Key:");
+    let key_input = SecretInput::default();
+    key_input.set_value(&data.api_key);
+
+    let model_label = Frame::default().with_label("Model:");
+    let model_input = Input::default();
+    model_input.set_value(&data.model);
+
+    let clear_btn = Button::default().with_label("Clear Chat History");
+    
+    sidebar.end();
+    outer_flex.fixed(&sidebar, 260);
+
+    // --- RIGHT PANEL: CHAT AREA ---
+    let mut chat_flex = Flex::default()
+        .with_size(660, 590)
+        .with_type(FlexType::Column);
+    chat_flex.set_spacing(8);
+
+    let mut chat_display = TextDisplay::default();
+    let chat_buffer = TextBuffer::default();
+    chat_display.set_buffer(chat_buffer.clone());
+    chat_display.set_text_font(Font::Courier);
+    chat_display.set_text_size(14);
+    chat_flex.resizable(&chat_display); // CRITICAL: Allows chat display to fill vertical space
+
+    let update_display = {
+        let mut buf = chat_buffer.clone();
+        move |msgs: &[Message]| {
+            let mut text = String::new();
+            for msg in msgs {
+                let content_str = match &msg.content {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Array(arr) => {
+                        arr.iter()
+                            .filter_map(|item| {
+                                if item.get("type")? == "text" {
+                                    Some(item.get("text")?.as_str()?.to_string())
+                                } else if item.get("type")? == "image_url" {
+                                    Some("[Attached Image]".to_string())
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                    _ => "".to_string(),
+                };
+
+                if msg.role == "system" && !content_str.starts_with("⚠️") {
+                    continue;
+                }
+
+                let prefix = match msg.role.as_str() {
+                    "user" => "🧑 You:\n",
+                    "assistant" => "🍮 Custard:\n",
+                    _ => "",
+                };
+
+                let formatted_content = content_str
+                    .replace("### ", "--- \n### ")
+                    .replace("**", "");
+
+                text.push_str(&format!("{}{}\n\n", prefix, formatted_content));
+            }
+            buf.set_text(&text);
+        }
+    };
+
+    update_display(&data.messages);
+
+    let mut input_row = Flex::default()
+        .with_size(660, 40)
+        .with_type(FlexType::Row);
+    input_row.set_spacing(6);
+
+    let attach_btn = Button::default().with_label("🖼️");
+    input_row.fixed(&attach_btn, 40);
+
+    let mut msg_input = Input::default();
+    let send_btn = Button::default().with_label("Send");
+    input_row.fixed(&send_btn, 80);
+    input_row.end();
+
+    chat_flex.end();
+    outer_flex.end();
+    chat_group.end();
+
+    // ==========================================
+    // TAB 2: CODE WORKSPACE (IDE CODING)
+    // ==========================================
+    let mut code_group = Group::default().with_size(950, 610).with_label("💻 Code Workspace");
+    
+    let mut code_flex = Flex::default()
+        .with_size(930, 590)
+        .with_pos(10, 35)
+        .with_type(FlexType::Column);
+    code_flex.set_spacing(8);
+
+    // Top IDE Toolbar
+    let mut ide_toolbar = Flex::default()
+        .with_size(930, 40)
+        .with_type(FlexType::Row);
+    ide_toolbar.set_spacing(8);
+
+    let open_btn = Button::default().with_label("📂 Open File");
+    let save_btn = Button::default().with_label("💾 Save File");
+    let send_to_chat_btn = Button::default().with_label("🚀 Send Code to Chat");
+    let file_status_label = Frame::default().with_label("No file open");
+    file_status_label.set_align(fltk::enums::Align::Left | fltk::enums::Align::Inside);
+
+    ide_toolbar.fixed(&open_btn, 110);
+    ide_toolbar.fixed(&save_btn, 110);
+    ide_toolbar.fixed(&send_to_chat_btn, 160);
+    ide_toolbar.end();
+
+    // Code Editor Component
+    let mut code_editor = TextEditor::default();
+    let code_buffer = TextBuffer::default();
+    code_editor.set_buffer(code_buffer.clone());
+    code_editor.set_text_font(Font::Courier);
+    code_editor.set_text_size(14);
+    code_flex.resizable(&code_editor); // CRITICAL: Allows code editor to fill vertical space
+
+    code_flex.end();
+    code_group.end();
+
+    tabs.end();
+    wind.end();
+    wind.make_resizable(true);
+    wind.show();
+
+    // --- IDE FILE & CHAT INTEGRATION ---
+    let current_file_path: std::rc::Rc<std::cell::RefCell<Option<String>>> = 
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+
+    let mut code_buf_open = code_buffer.clone();
+    let file_path_open = current_file_path.clone();
+    let mut status_lbl_open = file_status_label.clone();
+    open_btn.set_callback(move |_| {
+        if let Some(path) = dialog::file_chooser("Open Source File", "*.*", "", true) {
+            if let Ok(content) = fs::read_to_string(&path) {
+                code_buf_open.set_text(&content);
+                *file_path_open.borrow_mut() = Some(path.clone());
+                status_lbl_open.set_label(&format!("Editing: {}", path));
+            } else {
+                dialog::message_default("Failed to read file.");
+            }
+        }
+    });
+
+    let code_buf_save = code_buffer.clone();
+    let file_path_save = current_file_path.clone();
+    let mut status_lbl_save = file_status_label.clone();
+    save_btn.set_callback(move |_| {
+        let path = if let Some(p) = file_path_save.borrow().as_ref() {
+            p.clone()
+        } else {
+            match dialog::file_chooser("Save Source File As", "*.*", "", false) {
+                Some(p) => {
+                    *file_path_save.borrow_mut() = Some(p.clone());
+                    p
+                }
+                None => return,
+            }
+        };
+        
+        let text = code_buf_save.text();
+        if fs::write(&path, text).is_ok() {
+            status_lbl_save.set_label(&format!("Saved: {}", path));
+            dialog::message_default("File saved successfully!");
+        } else {
+            dialog::message_default("Failed to save file.");
+        }
+    });
+
+    let code_buf_chat = code_buffer.clone();
+    let mut msg_input_clone = msg_input.clone();
+    let mut tabs_clone = tabs.clone();
+    let mut chat_group_clone = chat_group.clone();
+
+    send_to_chat_btn.set_callback(move |_| {
+        let code = code_buf_chat.text();
+        if code.trim().is_empty() {
+            dialog::message_default("Editor is empty!");
+            return;
+        }
+        let prompt = format!("Here is my code:\n```rust\n{}\n```\nPlease review, explain, or refactor this code.", code);
+        msg_input_clone.set_value(&prompt);
+        tabs_clone.set_value(&mut chat_group_clone);
+    });
+
+    // --- THEME SWITCHING LOGIC ---
+    let mut wind_clone = wind.clone();
+    let mut outer_clone = outer_flex.clone();
+    let mut sidebar_clone = sidebar.clone();
+    let mut chat_clone = chat_flex.clone();
+    let mut input_row_clone = input_row.clone();
+
+    let mut display_clone = chat_display.clone();
+
+    let url_clone = url_input.clone();
+    let key_clone = key_input.clone();
+    let model_clone = model_input.clone();
+    let choice_clone = theme_choice.clone();
+
+    let send_clone_btn = send_btn.clone();
+    let attach_clone_btn = attach_btn.clone();
+    let clear_clone_btn = clear_btn.clone();
+
+    let title_clone = sidebar_title.clone();
+    let theme_label_clone = theme_label.clone();
+    let url_label_clone = url_label.clone();
+    let key_label_clone = key_label.clone();
+    let model_label_clone = model_label.clone();
+
+    // IDE UI elements for theme updates
+    let mut code_editor_clone = code_editor.clone();
+    let mut ide_toolbar_clone = ide_toolbar.clone();
+    let mut open_btn_clone = open_btn.clone();
+    let mut save_btn_clone = save_btn.clone();
+    let mut send_chat_btn_clone = send_to_chat_btn.clone();
+    let status_lbl_clone = file_status_label.clone();
+
+    theme_choice.set_callback(move |choice| {
+        let p = palette_for(choice.value());
+
+        wind_clone.set_color(p.bg);
+        outer_clone.set_color(p.bg);
+        sidebar_clone.set_color(p.panel);
+        chat_clone.set_color(p.bg);
+        input_row_clone.set_color(p.panel);
+
+        display_clone.set_color(p.panel);
+        display_clone.set_text_color(p.text);
+
+        url_clone.set_color(p.input);
+        url_clone.set_text_color(p.text);
+
+        key_clone.set_color(p.input);
+        key_clone.set_text_color(p.text);
+
+        model_clone.set_color(p.input);
+        model_clone.set_text_color(p.text);
+
+        choice_clone.set_color(p.input);
+        choice_clone.set_text_color(p.text);
+
+        send_clone_btn.set_color(p.button);
+        send_clone_btn.set_label_color(p.button_text);
+
+        attach_clone_btn.set_color(p.button);
+        attach_clone_btn.set_label_color(p.button_text);
+
+        clear_clone_btn.set_color(p.button);
+        clear_clone_btn.set_label_color(p.button_text);
+
+        title_clone.set_color(p.panel);
+        title_clone.set_label_color(p.accent);
+
+        theme_label_clone.set_color(p.panel);
+        theme_label_clone.set_label_color(p.muted);
+
+        url_label_clone.set_color(p.panel);
+        url_label_clone.set_label_color(p.muted);
+
+        key_label_clone.set_color(p.panel);
+        key_label_clone.set_label_color(p.muted);
+
+        model_label_clone.set_color(p.panel);
+        model_label_clone.set_label_color(p.muted);
+
+        // IDE Code Workspace theme updates
+        code_editor_clone.set_color(p.panel);
+        code_editor_clone.set_text_color(p.text);
+        ide_toolbar_clone.set_color(p.bg);
+
+        open_btn_clone.set_color(p.button);
+        open_btn_clone.set_label_color(p.button_text);
+
+        save_btn_clone.set_color(p.button);
+        save_btn_clone.set_label_color(p.button_text);
+
+        send_chat_btn_clone.set_color(p.button);
+        send_chat_btn_clone.set_label_color(p.button_text);
+
+        let mut status_c = status_lbl_clone.clone();
+        status_c.set_color(p.bg);
+        status_c.set_label_color(p.muted);
+
+        wind_clone.redraw();
+    });
+
+    theme_choice.do_callback();
+
+    let (s, r) = app::channel::<MessageAction>();
+
+    let mut data_clone = data.clone();
+    url_input.set_callback(move |i| {
+        data_clone.api_url = i.value();
+        save_to_disk(&data_clone);
+    });
+
+    let mut data_clone2 = data.clone();
+    key_input.set_callback(move |i| {
+        data_clone2.api_key = i.value();
+        save_to_disk(&data_clone2);
+    });
+
+    let mut data_clone3 = data.clone();
+    model_input.set_callback(move |i| {
+        data_clone3.model = i.value();
+        save_to_disk(&data_clone3);
+    });
+
+    let mut data_clone4 = data.clone();
+    let mut disp_ref = update_display.clone();
+    clear_btn.set_callback(move |_| {
+        data_clone4.messages.truncate(1);
+        save_to_disk(&data_clone4);
+        disp_ref(&data_clone4.messages);
+    });
+
+    let attached_image_path: std::rc::Rc<std::cell::RefCell<Option<String>>> = 
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+
+    let img_path_clone = attached_image_path.clone();
+    attach_btn.set_callback(move |_| {
+        if let Some(path) = dialog::file_chooser("Choose an image", "*.{png,jpg,jpeg,webp}", "", false) {
+            *img_path_clone.borrow_mut() = Some(path);
+            dialog::message_default("Image attached successfully!");
+        }
+    });
+
+    let send_action = {
+        let mut msg_input = msg_input.clone();
+        let url_in = url_input.clone();
+        let key_in = key_input.clone();
+        let model_in = model_input.clone();
+        let mut data = data.clone();
+        let mut disp_ref2 = update_display.clone();
+        let sender = s;
+        let img_path_ref = attached_image_path.clone();
+
+        move || {
+            let text = msg_input.value().trim().to_string();
+            let mut current_img = img_path_ref.borrow_mut();
+
+            if text.is_empty() && current_img.is_none() {
+                return;
+            }
+
+            data.api_url = url_in.value();
+            data.api_key = key_in.value();
+            data.model = model_in.value();
+
+            let message_content = if let Some(path) = current_img.take() {
+                if let Ok(bytes) = fs::read(&path) {
+                    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+                    let ext = path.split('.').last().unwrap_or("png");
+                    let data_url = format!("data:image/{};base64,{}", ext, b64);
+
+                    json!([
+                        { "type": "text", "text": if text.is_empty() { "What is in this image?".to_string() } else { text } },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ])
+                } else {
+                    json!(text)
+                }
+            } else {
+                json!(text)
+            };
+
+            data.messages.push(Message {
+                role: "user".to_owned(),
+                content: message_content,
+            });
+
+            msg_input.set_value("");
+            save_to_disk(&data);
+            disp_ref2(&data.messages);
+
+            let url = data.api_url.clone();
+            let key = data.api_key.clone();
+            let model = data.model.clone();
+            let history = data.messages.clone();
+
+            thread::spawn(move || {
+                let res = send_chat_request(&url, &key, &model, &history);
+                let _ = sender.send(MessageAction::ApiResult(res));
+            });
+        }
+    };
+
+    let mut send_clone = send_action;
+    send_btn.set_callback(move |_| {
+        send_clone();
+    });
+
+    let mut active_data = data;
+    while app.wait() {
+        if let Some(action) = r.recv() {
+            match action {
+                MessageAction::ApiResult(result) => {
+                    match result {
+                        Ok(reply) => {
+                            active_data.messages.push(Message {
+                                role: "assistant".to_owned(),
+                                content: json!(reply),
+                            });
+                        }
+                        Err(err) => {
+                            active_data.messages.push(Message {
+                                role: "system".to_owned(),
+                                content: json!(format!("⚠️ {}", err)),
+                            });
+                        }
+                    }
+                    save_to_disk(&active_data);
+                    update_display(&active_data.messages);
+                }
+            }
+        }
+    }
+}use crate::models::{ChatRequest, ChatResponse, Message};
+
+pub fn send_chat_request(
+    url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[Message],
+) -> Result<String, String> {
+    let client = reqwest::blocking::Client::new();
+    let body = ChatRequest {
+        model: model.to_string(),
+        messages: messages.to_vec(),
+    };
+
+    let res = client
+        .post(url)
+        .bearer_auth(api_key)
+        .json(&body)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json::<ChatResponse>());
+
+    match res {
+        Ok(data) => {
+            if let Some(choice) = data.choices.first() {
+                // Safely extract text from serde_json::Value content
+                let text = match &choice.message.content {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+
+                if text.trim().is_empty() {
+                    Err("Received an empty response from the model.".to_string())
+                } else {
+                    Ok(text)
+                }
+            } else {
+                Err("No response choices returned from API.".to_string())
+            }
+        }
+        Err(e) => Err(format!("API request failed: {}", e)),
+    }
+}
+pub mod models;
+pub mod storage;
+pub mod api;mod api;
+mod models;
+mod storage;
+mod ui;
+
+fn main() {
+    ui::run_app();
+}
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Message {
+    pub role: String,
+    pub content: Value, // Supports both String and multimodal arrays
+}
+
+#[derive(Serialize, Debug)]
+pub struct ChatRequest {
+    pub model: String,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct ChatResponse {
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Choice {
+    pub message: Message,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SavedData {
+    pub api_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub messages: Vec<Message>,
+}
+
+impl Default for SavedData {
+    fn default() -> Self {
+        Self {
+            api_url: "https://api.openai.com/v1/chat/completions".to_owned(),
+            api_key: String::new(),
+            model: "gpt-4o-mini".to_owned(),
+            messages: vec![Message {
+                role: "system".to_owned(),
+                content: Value::String("You are Custard, a lightweight AI assistant built in Rust.".to_owned()),
+            }],
+        }
+    }
+}use crate::models::SavedData;
+use std::fs;
+use std::path::PathBuf;
+
+pub fn storage_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|mut dir| {
+        dir.push("custard");
+        let _ = fs::create_dir_all(&dir);
+        dir.push("data.json");
+        dir
+    })
+}
+
+pub fn save_to_disk(data: &SavedData) {
+    if let Some(path) = storage_path() {
+        if let Ok(json) = serde_json::to_string_pretty(data) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
+
+pub fn load_from_disk() -> SavedData {
+    storage_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default()
+}use crate::api::send_chat_request;
+use crate::models::{Message, SavedData};
+use crate::storage::{load_from_disk, save_to_disk};
+use fltk::{
+    app,
+    button::Button,
+    dialog,
+    enums::{Align, Color, Font, Key},
+    frame::Frame,
+    group::{Flex, FlexType, Group, Tabs},
+    input::{Input, SecretInput},
+    menu::Choice as MenuChoice,
+    prelude::*,
+    text::{TextBuffer, TextDisplay, TextEditor},
+    window::Window,
+};
+use serde_json::json;
+use std::cell::RefCell;
+use std::fs;
+use std::process::Command;
+use std::rc::Rc;
+use std::thread;
+
+#[derive(Clone, Copy)]
+struct ThemePalette {
+    bg: Color,
+    bg_secondary: Color,
+    ai_panel: Color,
+    ai_message: Color,
+    ai_accent: Color,
+    terminal_bg: Color,
+    terminal_text: Color,
+    menu_bg: Color,
+    menu_hover: Color,
+    ide_editor: Color,
+    ide_sidebar: Color,
+    selection: Color,
+    active_line: Color,
+    text: Color,
+    muted: Color,
+    button: Color,
+    button_text: Color,
+}
+
+fn hex(code: u32) -> Color {
+    Color::from_u32(code)
+}
+
+fn palette_for(index: i32) -> ThemePalette {
+    match index {
+        0 => ThemePalette {
+            bg: hex(0xF8F1E9),
+            bg_secondary: hex(0xEDE1D6),
+            ai_panel: hex(0xF0E5EC),
+            ai_message: hex(0xDDBDCE),
+            ai_accent: hex(0xC66C77),
+            terminal_bg: hex(0x29252C),
+            terminal_text: hex(0xF2E9E0),
+            menu_bg: hex(0xF2E5DB),
+            menu_hover: hex(0xE8CEDA),
+            ide_editor: hex(0xFFF9F2),
+            ide_sidebar: hex(0xE9D7CF),
+            selection: hex(0xE8CEDA),
+            active_line: hex(0xF5EAE5),
+            text: hex(0x4D3F47),
+            muted: hex(0xA99BA3),
+            button: hex(0xC66C77),
+            button_text: hex(0xFFF9F2),
+        },
+        1 => ThemePalette {
+            bg: hex(0x191724),
+            bg_secondary: hex(0x242033),
+            ai_panel: hex(0x29243B),
+            ai_message: hex(0x49375C),
+            ai_accent: hex(0x9475C9),
+            terminal_bg: hex(0x13111C),
+            terminal_text: hex(0xE4D8F0),
+            menu_bg: hex(0x29243A),
+            menu_hover: hex(0x49375C),
+            ide_editor: hex(0x211D30),
+            ide_sidebar: hex(0x39304C),
+            selection: hex(0x49375C),
+            active_line: hex(0x2B2540),
+            text: hex(0xE4D8F0),
+            muted: hex(0x9589A7),
+            button: hex(0x9475C9),
+            button_text: hex(0x191724),
+        },
+        2 => ThemePalette {
+            bg: hex(0x20171D),
+            bg_secondary: hex(0x302027),
+            ai_panel: hex(0x38232D),
+            ai_message: hex(0x613440),
+            ai_accent: hex(0xB95D68),
+            terminal_bg: hex(0x171116),
+            terminal_text: hex(0xF0DFE3),
+            menu_bg: hex(0x302028),
+            menu_hover: hex(0x613440),
+            ide_editor: hex(0x261B23),
+            ide_sidebar: hex(0x412832),
+            selection: hex(0x613440),
+            active_line: hex(0x33212C),
+            text: hex(0xF0DFE3),
+            muted: hex(0x9E8791),
+            button: hex(0xB95D68),
+            button_text: hex(0x20171D),
+        },
+        3 => ThemePalette {
+            bg: hex(0x171D2C),
+            bg_secondary: hex(0x222C40),
+            ai_panel: hex(0x252F45),
+            ai_message: hex(0x384C69),
+            ai_accent: hex(0x91B5D9),
+            terminal_bg: hex(0x101725),
+            terminal_text: hex(0xDDE7F4),
+            menu_bg: hex(0x253047),
+            menu_hover: hex(0x384C69),
+            ide_editor: hex(0x1D2739),
+            ide_sidebar: hex(0x34425A),
+            selection: hex(0x384C69),
+            active_line: hex(0x26344A),
+            text: hex(0xDDE7F4),
+            muted: hex(0x8595AD),
+            button: hex(0x91B5D9),
+            button_text: hex(0x171D2C),
+        },
+        4 => ThemePalette {
+            bg: hex(0xEDEFE4),
+            bg_secondary: hex(0xDDE5D2),
+            ai_panel: hex(0xE2EBDD),
+            ai_message: hex(0xC6D9C2),
+            ai_accent: hex(0x719B70),
+            terminal_bg: hex(0x19251D),
+            terminal_text: hex(0xE3E8D7),
+            menu_bg: hex(0xE0E8D9),
+            menu_hover: hex(0xC6D9C2),
+            ide_editor: hex(0xF5F6EC),
+            ide_sidebar: hex(0xD6E2D1),
+            selection: hex(0xC6D9C2),
+            active_line: hex(0xE6EDDE),
+            text: hex(0x354236),
+            muted: hex(0x819783),
+            button: hex(0x719B70),
+            button_text: hex(0xF5F6EC),
+        },
+        5 => ThemePalette {
+            bg: hex(0xF1F2E7),
+            bg_secondary: hex(0xE3E8D7),
+            ai_panel: hex(0xE3EBDC),
+            ai_message: hex(0xC7D8C1),
+            ai_accent: hex(0x83A77B),
+            terminal_bg: hex(0x202A23),
+            terminal_text: hex(0xE6EBDD),
+            menu_bg: hex(0xE4EADB),
+            menu_hover: hex(0xC7D8C1),
+            ide_editor: hex(0xF8F8EF),
+            ide_sidebar: hex(0xDFE8D9),
+            selection: hex(0xC7D8C1),
+            active_line: hex(0xEAF0E4),
+            text: hex(0x38483B),
+            muted: hex(0x819D83),
+            button: hex(0x83A77B),
+            button_text: hex(0xF8F8EF),
+        },
+        6 => ThemePalette {
+            bg: hex(0xF8F0DE),
+            bg_secondary: hex(0xEFE1C5),
+            ai_panel: hex(0xF1E4CE),
+            ai_message: hex(0xE6CFA6),
+            ai_accent: hex(0xC99B5C),
+            terminal_bg: hex(0x29251D),
+            terminal_text: hex(0xF1E4CE),
+            menu_bg: hex(0xF0E2C9),
+            menu_hover: hex(0xE6CFA6),
+            ide_editor: hex(0xFFF9EC),
+            ide_sidebar: hex(0xEDE0C8),
+            selection: hex(0xE6CFA6),
+            active_line: hex(0xF5EAD5),
+            text: hex(0x4D3F2E),
+            muted: hex(0xA99B83),
+            button: hex(0xC99B5C),
+            button_text: hex(0xFFF9EC),
+        },
+        7 => ThemePalette {
+            bg: hex(0x172528),
+            bg_secondary: hex(0x20373A),
+            ai_panel: hex(0x254044),
+            ai_message: hex(0x35605F),
+            ai_accent: hex(0xD18A57),
+            terminal_bg: hex(0x101C20),
+            terminal_text: hex(0xD9E9DF),
+            menu_bg: hex(0x244044),
+            menu_hover: hex(0x35605F),
+            ide_editor: hex(0x1C3033),
+            ide_sidebar: hex(0x304B4E),
+            selection: hex(0x35605F),
+            active_line: hex(0x294347),
+            text: hex(0xD9E9DF),
+            muted: hex(0x849D9A),
+            button: hex(0xD18A57),
+            button_text: hex(0x172528),
+        },
+        8 => ThemePalette {
+            bg: hex(0xEDF5F5),
+            bg_secondary: hex(0xDCEBED),
+            ai_panel: hex(0xE0EDF1),
+            ai_message: hex(0xC4DDE4),
+            ai_accent: hex(0x6F9EAE),
+            terminal_bg: hex(0x19262B),
+            terminal_text: hex(0xE7F0EE),
+            menu_bg: hex(0xE2EFF0),
+            menu_hover: hex(0xC4DDE4),
+            ide_editor: hex(0xF7FBFA),
+            ide_sidebar: hex(0xD8E8EA),
+            selection: hex(0xC4DDE4),
+            active_line: hex(0xE5F0F0),
+            text: hex(0x2D434A),
+            muted: hex(0x91B3A7),
+            button: hex(0x6F9EAE),
+            button_text: hex(0xF7FBFA),
+        },
+        _ => ThemePalette {
+            bg: hex(0x19231F),
+            bg_secondary: hex(0x24342B),
+            ai_panel: hex(0x293C32),
+            ai_message: hex(0x3E5846),
+            ai_accent: hex(0x85B68C),
+            terminal_bg: hex(0x111B17),
+            terminal_text: hex(0xE0E9DC),
+            menu_bg: hex(0x26392F),
+            menu_hover: hex(0x3E5846),
+            ide_editor: hex(0x1E2C24),
+            ide_sidebar: hex(0x344A3A),
+            selection: hex(0x3E5846),
+            active_line: hex(0x293C32),
+            text: hex(0xE0E9DC),
+            muted: hex(0x849A86),
+            button: hex(0x85B68C),
+            button_text: hex(0x19231F),
+        },
+    }
+}
+
+#[derive(Clone)]
+enum AppEvent {
+    ChatResult(Result<String, String>),
+    TerminalOutput(String),
+}
+
+fn render_messages(buf: &mut TextBuffer, msgs: &[Message]) {
+    let mut text = String::new();
+    for msg in msgs {
+        let content_str = match &msg.content {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(arr) => arr
+                .iter()
+                .filter_map(|item| {
+                    if item.get("type")?.as_str()? == "text" {
+                        Some(item.get("text")?.as_str()?.to_string())
+                    } else if item.get("type")?.as_str()? == "image_url" {
+                        Some("[Attached Image]".to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+
+        if msg.role == "system" && !content_str.starts_with("⚠️") {
+            continue;
+        }
+
+        let prefix = match msg.role.as_str() {
+            "user" => "🧑 You:\n",
+            "assistant" => "🍮 Custard:\n",
+            _ => "",
+        };
+
+        let formatted = content_str.replace("### ", "--- \n### ").replace("**", "");
+        text.push_str(&format!("{}{}\n\n", prefix, formatted));
+    }
+    buf.set_text(&text);
+}
+
+fn save_chat_to_file(filename: &str, msgs: &[Message]) {
+    let _ = fs::create_dir_all("chat");
+    let path = format!("chat/{}", filename);
+    if let Ok(json) = serde_json::to_string_pretty(msgs) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn spawn_shell_command(cmd_str: String, sender: app::Sender<AppEvent>) {
+    thread::spawn(move || {
+        let output = if cfg!(target_os = "windows") {
+            Command::new("cmd").args(["/C", &cmd_str]).output()
+        } else {
+            Command::new("sh").args(["-c", &cmd_str]).output()
+        };
+
+        let result_text = match output {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let mut combined = String::new();
+                if !stdout.is_empty() {
+                    combined.push_str(&stdout);
+                }
+                if !stderr.is_empty() {
+                    if !combined.is_empty() {
+                        combined.push('\n');
+                    }
+                    combined.push_str(&stderr);
+                }
+                if combined.trim().is_empty() {
+                    format!("$ {}\n[Command completed with exit code: {:?}]\n", cmd_str, out.status.code())
+                } else {
+                    format!("$ {}\n{}\n", cmd_str, combined.trim_end())
+                }
+            }
+            Err(e) => format!("$ {}\n[Execution Error: {}]\n", cmd_str, e),
+        };
+
+        let _ = sender.send(AppEvent::TerminalOutput(result_text));
+    });
+}
+
+pub fn run_app() {
+    let data: Rc<RefCell<SavedData>> = Rc::new(RefCell::new(load_from_disk()));
+    let current_file_path: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let attached_image_path: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let current_chat_file = Rc::new(RefCell::new("default_chat.txt".to_string()));
+
+    let _ = fs::create_dir_all("chat");
+
+    let app = app::App::default().with_scheme(app::Scheme::Gtk);
+    let mut wind = Window::default()
+        .with_size(1050, 700)
+        .with_label("Custard — AI Chat, IDE & Terminal");
+
+    let main_flex = Flex::default()
+        .with_size(1050, 700)
+        .with_type(FlexType::Column);
+
+    let mut top_bar = Flex::default()
+        .with_size(1050, 35)
+        .with_type(FlexType::Row);
+    top_bar.set_spacing(5);
+
+    let mut mode_menu = MenuChoice::default();
+    mode_menu.add_choice("💬 AI Chat|💻 IDE|🖥️ Terminal");
+    mode_menu.set_value(0);
+    top_bar.fixed(&mode_menu, 140);
+
+    let mut chat_history_menu = MenuChoice::default();
+    let refresh_chat_list = |menu: &mut MenuChoice| {
+        let mut choices = vec!["➕ New Chat".to_string()];
+        if let Ok(entries) = fs::read_dir("chat") {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.ends_with(".txt") {
+                        choices.push(name.to_string());
+                    }
+                }
+            }
+        }
+        menu.clear();
+        menu.add_choice(&choices.join("|"));
+        menu.set_value(0);
+    };
+    refresh_chat_list(&mut chat_history_menu);
+    top_bar.fixed(&chat_history_menu, 180);
+
+    let spacer = Frame::default();
+    top_bar.resizable(&spacer);
+    top_bar.end();
+
+    let mut tabs = Tabs::default().with_size(1050, 665);
+
+    // ==========================================
+    // TAB 1: AI CHAT WORKSPACE
+    // ==========================================
+    let chat_group = Group::default().with_size(1050, 630).with_label("💬 AI Chat");
+
+    let mut outer_flex = Flex::default()
+        .with_size(1030, 610)
+        .with_pos(10, 40)
+        .with_type(FlexType::Row);
+    outer_flex.set_spacing(10);
+
+    let mut sidebar = Flex::default()
+        .with_size(260, 610)
+        .with_type(FlexType::Column);
+    sidebar.set_spacing(8);
+
+    let sidebar_title = Frame::default()
+        .with_label("🍮 Custard Settings")
+        .with_align(Align::Center | Align::Inside);
+
+    let theme_label = Frame::default().with_label("Theme:");
+    let mut theme_choice = MenuChoice::default();
+    theme_choice.add_choice(
+        "Hakurei Spring|Phantom Memory|Scarlet Devil|Eternal Moon|\
+         Mountain of Faith|Totoro's Garden|Golden Hour|Spirit Lantern|\
+         Seaside Delivery|Forest of Spirits",
+    );
+    theme_choice.set_value(0);
+
+    let url_label = Frame::default().with_label("API Endpoint URL:");
+    let mut url_input = Input::default();
+    url_input.set_value(&data.borrow().api_url);
+
+    let key_label = Frame::default().with_label("API Key:");
+    let mut key_input = SecretInput::default();
+    key_input.set_value(&data.borrow().api_key);
+
+    let model_label = Frame::default().with_label("Model:");
+    let mut model_input = Input::default();
+    model_input.set_value(&data.borrow().model);
+
+    let mut clear_chat_btn = Button::default().with_label("Clear Chat History");
+
+    sidebar.end();
+    outer_flex.fixed(&sidebar, 260);
+
+    let mut chat_flex = Flex::default()
+        .with_size(760, 610)
+        .with_type(FlexType::Column);
+    chat_flex.set_spacing(8);
+
+    let mut chat_display = TextDisplay::default();
+    let mut chat_buffer = TextBuffer::default();
+    chat_display.set_buffer(chat_buffer.clone());
+    chat_display.set_text_font(Font::Courier);
+    chat_display.set_text_size(14);
+    chat_flex.resizable(&chat_display);
+
+    render_messages(&mut chat_buffer, &data.borrow().messages);
+
+    let mut input_row = Flex::default()
+        .with_size(760, 40)
+        .with_type(FlexType::Row);
+    input_row.set_spacing(6);
+
+    let mut attach_btn = Button::default().with_label("🖼️");
+    input_row.fixed(&attach_btn, 45);
+
+    let mut msg_input = Input::default();
+    let mut send_btn = Button::default().with_label("Send");
+    input_row.fixed(&send_btn, 85);
+    input_row.end();
+
+    chat_flex.end();
+    outer_flex.end();
+    chat_group.end();
+
+    // ==========================================
+    // TAB 2: IDE CODE WORKSPACE
+    // ==========================================
+    let code_group = Group::default().with_size(1050, 630).with_label("💻 IDE");
+
+    let mut code_flex = Flex::default()
+        .with_size(1030, 610)
+        .with_pos(10, 40)
+        .with_type(FlexType::Column);
+    code_flex.set_spacing(8);
+
+    let mut ide_toolbar = Flex::default()
+        .with_size(1030, 40)
+        .with_type(FlexType::Row);
+    ide_toolbar.set_spacing(8);
+
+    let mut open_btn = Button::default().with_label("📂 Open");
+    let mut save_btn = Button::default().with_label("💾 Save");
+    let mut run_code_btn = Button::default().with_label("▶️ Run");
+    let mut send_to_chat_btn = Button::default().with_label("🚀 Ask AI");
+    let mut file_status_label = Frame::default().with_label("No file open");
+    file_status_label.set_align(Align::Left | Align::Inside);
+
+    ide_toolbar.fixed(&open_btn, 95);
+    ide_toolbar.fixed(&save_btn, 95);
+    ide_toolbar.fixed(&run_code_btn, 95);
+    ide_toolbar.fixed(&send_to_chat_btn, 105);
+    ide_toolbar.end();
+
+    let mut code_editor = TextEditor::default();
+    let code_buffer = TextBuffer::default();
+    code_editor.set_buffer(code_buffer.clone());
+    code_editor.set_text_font(Font::Courier);
+    code_editor.set_text_size(14);
+    code_flex.resizable(&code_editor);
+
+    code_flex.end();
+    code_group.end();
+
+    // ==========================================
+    // TAB 3: TERMINAL WORKSPACE
+    // ==========================================
+    let term_group = Group::default().with_size(1050, 630).with_label("🖥️ Terminal");
+
+    let mut term_flex = Flex::default()
+        .with_size(1030, 610)
+        .with_pos(10, 40)
+        .with_type(FlexType::Column);
+    term_flex.set_spacing(8);
+
+    let mut term_toolbar = Flex::default()
+        .with_size(1030, 36)
+        .with_type(FlexType::Row);
+    term_toolbar.set_spacing(8);
+
+    let term_title = Frame::default()
+        .with_label("Shell Output (sh / cmd):")
+        .with_align(Align::Left | Align::Inside);
+    let mut clear_term_btn = Button::default().with_label("Clear Terminal");
+    term_toolbar.fixed(&clear_term_btn, 130);
+    term_toolbar.end();
+
+    let mut term_display = TextDisplay::default();
+    let mut term_buffer = TextBuffer::default();
+    term_buffer.set_text("Custard Integrated Terminal Ready.\nType a command below and press Enter or Run.\n\n");
+    term_display.set_buffer(term_buffer.clone());
+    term_display.set_text_font(Font::Courier);
+    term_display.set_text_size(14);
+    term_flex.resizable(&term_display);
+
+    let mut term_input_row = Flex::default()
+        .with_size(1030, 40)
+        .with_type(FlexType::Row);
+    term_input_row.set_spacing(6);
+
+    let term_prompt_lbl = Frame::default().with_label("$");
+    term_input_row.fixed(&term_prompt_lbl, 25);
+
+    let mut term_input = Input::default();
+    let mut term_run_btn = Button::default().with_label("Run");
+    term_input_row.fixed(&term_run_btn, 85);
+    term_input_row.end();
+
+    term_flex.end();
+    term_group.end();
+
+    tabs.end();
+    main_flex.end();
+    wind.end();
+    wind.make_resizable(true);
+    wind.show();
+
+    // Global Shortcut for Alt + T -> Jump to Terminal
+    {
+        let mut t_c = tabs.clone();
+        let mut tg_c = term_group.clone();
+        let mut menu_c = mode_menu.clone();
+        wind.handle(move |_, ev| {
+            if ev == fltk::enums::Event::KeyDown
+                && app::event_key() == Key::from_char('t')
+                && app::event_state().contains(fltk::enums::Shortcut::Alt)
+            {
+                let _ = t_c.set_value(&mut tg_c);
+                menu_c.set_value(2);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    // Mode Switcher Menu callback
+    {
+        let mut t_c = tabs.clone();
+        let mut cg_c = chat_group.clone();
+        let mut ig_c = code_group.clone();
+        let mut tg_c = term_group.clone();
+        mode_menu.set_callback(move |m| {
+            match m.value() {
+                0 => { let _ = t_c.set_value(&mut cg_c); }
+                1 => { let _ = t_c.set_value(&mut ig_c); }
+                2 => { let _ = t_c.set_value(&mut tg_c); }
+                _ => {}
+            }
+        });
+    }
+
+    // Chat History Selector callback
+    {
+        let data_c = data.clone();
+        let mut buf = chat_buffer.clone();
+        let chat_file_c = current_chat_file.clone();
+        chat_history_menu.set_callback(move |m| {
+            let idx = m.value();
+            if idx == 0 {
+                let filename = format!("chat_{}.txt", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+                *chat_file_c.borrow_mut() = filename.clone();
+                let mut d = data_c.borrow_mut();
+                d.messages = vec![Message {
+                    role: "system".to_owned(),
+                    content: json!("You are Custard, a lightweight AI assistant built in Rust."),
+                }];
+                save_chat_to_file(&filename, &d.messages);
+                render_messages(&mut buf, &d.messages);
+            } else if let Some(text) = m.text(idx) {
+                let path = format!("chat/{}", text);
+                if let Ok(content) = fs::read_to_string(&path) {
+                    if let Ok(msgs) = serde_json::from_str::<Vec<Message>>(&content) {
+                        *chat_file_c.borrow_mut() = text;
+                        let mut d = data_c.borrow_mut();
+                        d.messages = msgs;
+                        render_messages(&mut buf, &d.messages);
+                    }
+                }
+            }
+        });
+    }
+
+    let (sender, receiver) = app::channel::<AppEvent>();
+
+    // IDE & Terminal Callbacks
+    {
+        let mut buf = code_buffer.clone();
+        let path_ref = current_file_path.clone();
+        let mut status = file_status_label.clone();
+        open_btn.set_callback(move |_| {
+            if let Some(path) = dialog::file_chooser("Open Source File", "*.*", "", true) {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    buf.set_text(&content);
+                    *path_ref.borrow_mut() = Some(path.clone());
+                    status.set_label(&format!("Editing: {}", path));
+                } else {
+                    dialog::message_default("Failed to read file.");
+                }
+            }
+        });
+    }
+
+    {
+        let buf = code_buffer.clone();
+        let path_ref = current_file_path.clone();
+        let mut status = file_status_label.clone();
+        save_btn.set_callback(move |_| {
+            let path = if let Some(p) = path_ref.borrow().as_ref() {
+                p.clone()
+            } else {
+                match dialog::file_chooser("Save Source File As", "*.*", "", false) {
+                    Some(p) => {
+                        *path_ref.borrow_mut() = Some(p.clone());
+                        p
+                    }
+                    None => return,
+                }
+            };
+
+            if fs::write(&path, buf.text()).is_ok() {
+                status.set_label(&format!("Saved: {}", path));
+            } else {
+                dialog::message_default("Failed to save file.");
+            }
+        });
+    }
+
+    {
+        let buf = code_buffer.clone();
+        let path_ref = current_file_path.clone();
+        let mut tabs_c = tabs.clone();
+        let mut term_g = term_group.clone();
+        let mut term_buf = term_buffer.clone();
+        let mut menu_c = mode_menu.clone();
+        let s = sender;
+
+        run_code_btn.set_callback(move |_| {
+            let cmd = if let Some(path) = path_ref.borrow().as_ref() {
+                let _ = fs::write(path, buf.text());
+                if path.ends_with(".rs") {
+                    "cargo run".to_string()
+                } else if path.ends_with(".py") {
+                    format!("python3 \"{}\"", path)
+                } else if path.ends_with(".js") {
+                    format!("node \"{}\"", path)
+                } else {
+                    "cargo run".to_string()
+                }
+            } else {
+                "cargo run".to_string()
+            };
+
+            term_buf.append(&format!("Running `{}`...\n", cmd));
+            let _ = tabs_c.set_value(&mut term_g);
+            menu_c.set_value(2);
+            spawn_shell_command(cmd, s);
+        });
+    }
+
+    {
+        let buf = code_buffer.clone();
+        let mut msg_in = msg_input.clone();
+        let mut tabs_c = tabs.clone();
+        let mut chat_g = chat_group.clone();
+        let mut menu_c = mode_menu.clone();
+
+        send_to_chat_btn.set_callback(move |_| {
+            let code = buf.text();
+            if code.trim().is_empty() {
+                dialog::message_default("Editor is empty!");
+                return;
+            }
+            let prompt = format!(
+                "Here is my code:\n```rust\n{}\n```\nPlease review, explain, or refactor this code.",
+                code
+            );
+            msg_in.set_value(&prompt);
+            let _ = tabs_c.set_value(&mut chat_g);
+            menu_c.set_value(0);
+        });
+    }
+
+    {
+        let mut term_buf = term_buffer.clone();
+        clear_term_btn.set_callback(move |_| {
+            term_buf.set_text("");
+        });
+    }
+
+    {
+        let mut t_in = term_input.clone();
+        let mut t_buf = term_buffer.clone();
+        let s = sender;
+        term_run_btn.set_callback(move |_| {
+            let cmd = t_in.value().trim().to_string();
+            if cmd.is_empty() {
+                return;
+            }
+            t_in.set_value("");
+            t_buf.append(&format!("Executing `{}`...\n", cmd));
+            spawn_shell_command(cmd, s);
+        });
+    }
+
+    // AI Chat Callbacks
+    {
+        let data_c = data.clone();
+        url_input.set_callback(move |i| {
+            data_c.borrow_mut().api_url = i.value();
+            save_to_disk(&data_c.borrow());
+        });
+    }
+
+    {
+        let data_c = data.clone();
+        key_input.set_callback(move |i| {
+            data_c.borrow_mut().api_key = i.value();
+            save_to_disk(&data_c.borrow());
+        });
+    }
+
+    {
+        let data_c = data.clone();
+        model_input.set_callback(move |i| {
+            data_c.borrow_mut().model = i.value();
+            save_to_disk(&data_c.borrow());
+        });
+    }
+
+    {
+        let data_c = data.clone();
+        let mut buf = chat_buffer.clone();
+        let chat_file_c = current_chat_file.clone();
+        clear_chat_btn.set_callback(move |_| {
+            let mut d = data_c.borrow_mut();
+            d.messages.truncate(1);
+            save_chat_to_file(&chat_file_c.borrow(), &d.messages);
+            render_messages(&mut buf, &d.messages);
+        });
+    }
+
+    {
+        let img_ref = attached_image_path.clone();
+        attach_btn.set_callback(move |_| {
+            if let Some(path) = dialog::file_chooser("Choose an image", "*.{png,jpg,jpeg,webp}", "", false) {
+                *img_ref.borrow_mut() = Some(path);
+                dialog::message_default("Image attached!");
+            }
+        });
+    }
+
+    {
+        let data_c = data.clone();
+        let mut msg_in = msg_input.clone();
+        let url_in = url_input.clone();
+        let key_in = key_input.clone();
+        let model_in = model_input.clone();
+        let mut buf = chat_buffer.clone();
+        let img_ref = attached_image_path.clone();
+        let chat_file_c = current_chat_file.clone();
+        let s = sender;
+
+        send_btn.set_callback(move |_| {
+            let text = msg_in.value().trim().to_string();
+            let mut current_img = img_ref.borrow_mut();
+
+            if text.is_empty() && current_img.is_none() {
+                return;
+            }
+
+            {
+                let mut d = data_c.borrow_mut();
+                d.api_url = url_in.value();
+                d.api_key = key_in.value();
+                d.model = model_in.value();
+            }
+
+            let message_content = if let Some(path) = current_img.take() {
+                if let Ok(bytes) = fs::read(&path) {
+                    let b64 = base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        &bytes,
+                    );
+                    let ext = path.split('.').last().unwrap_or("png");
+                    let data_url = format!("data:image/{};base64,{}", ext, b64);
+
+                    json!([
+                        { "type": "text", "text": if text.is_empty() { "What is in this image?".to_string() } else { text } },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ])
+                } else {
+                    json!(text)
+                }
+            } else {
+                json!(text)
+            };
+
+            let (url, key, model, history) = {
+                let mut d = data_c.borrow_mut();
+                d.messages.push(Message {
+                    role: "user".to_owned(),
+                    content: message_content,
+                });
+                save_chat_to_file(&chat_file_c.borrow(), &d.messages);
+                render_messages(&mut buf, &d.messages);
+                (
+                    d.api_url.clone(),
+                    d.api_key.clone(),
+                    d.model.clone(),
+                    d.messages.clone(),
+                )
+            };
+
+            msg_in.set_value("");
+
+            thread::spawn(move || {
+                let res = send_chat_request(&url, &key, &model, &history);
+                let _ = s.send(AppEvent::ChatResult(res));
+            });
+        });
+    }
+
+    // Theme Switching callback utilizing all palette fields
+    {
+        let mut wind_c = wind.clone();
+        let mut tabs_c = tabs.clone();
+        let mut outer_c = outer_flex.clone();
+        let mut sidebar_c = sidebar.clone();
+        let mut chat_c = chat_flex.clone();
+        let mut input_row_c = input_row.clone();
+        let mut display_c = chat_display.clone();
+
+        let mut mode_menu_c = mode_menu.clone();
+        let mut history_menu_c = chat_history_menu.clone();
+
+        let mut url_c = url_input.clone();
+        let mut key_c = key_input.clone();
+        let mut model_c = model_input.clone();
+        let mut msg_c = msg_input.clone();
+        let mut choice_c = theme_choice.clone();
+
+        let mut send_c = send_btn.clone();
+        let mut attach_c = attach_btn.clone();
+        let mut clear_chat_c = clear_chat_btn.clone();
+
+        let mut title_c = sidebar_title.clone();
+        let mut theme_lbl_c = theme_label.clone();
+        let mut url_lbl_c = url_label.clone();
+        let mut key_lbl_c = key_label.clone();
+        let mut model_lbl_c = model_label.clone();
+
+        let mut code_flex_c = code_flex.clone();
+        let mut ide_tb_c = ide_toolbar.clone();
+        let mut editor_c = code_editor.clone();
+        let mut open_c = open_btn.clone();
+        let mut save_c = save_btn.clone();
+        let mut run_code_c = run_code_btn.clone();
+        let mut ask_ai_c = send_to_chat_btn.clone();
+        let mut status_c = file_status_label.clone();
+
+        let mut term_flex_c = term_flex.clone();
+        let mut term_tb_c = term_toolbar.clone();
+        let mut term_title_c = term_title.clone();
+        let mut term_clear_c = clear_term_btn.clone();
+        let mut term_disp_c = term_display.clone();
+        let mut term_row_c = term_input_row.clone();
+        let mut term_prompt_c = term_prompt_lbl.clone();
+        let mut term_in_c = term_input.clone();
+        let mut term_run_c = term_run_btn.clone();
+
+        theme_choice.set_callback(move |choice| {
+            let p = palette_for(choice.value());
+
+            wind_c.set_color(p.bg);
+            tabs_c.set_color(p.bg);
+            tabs_c.set_label_color(p.text);
+
+            // Utilizing menu_bg and menu_hover for dropdown navigation menus
+            mode_menu_c.set_color(p.menu_bg);
+            mode_menu_c.set_text_color(p.text);
+            history_menu_c.set_color(p.menu_bg);
+            history_menu_c.set_text_color(p.text);
+
+            outer_c.set_color(p.bg);
+            sidebar_c.set_color(p.bg_secondary);
+            chat_c.set_color(p.bg);
+            input_row_c.set_color(p.bg_secondary);
+
+            // Utilizing ai_message background color for chat display
+            display_c.set_color(p.ai_message);
+            display_c.set_text_color(p.text);
+
+            url_c.set_color(p.bg_secondary);
+            url_c.set_text_color(p.text);
+            key_c.set_color(p.bg_secondary);
+            key_c.set_text_color(p.text);
+            model_c.set_color(p.bg_secondary);
+            model_c.set_text_color(p.text);
+            msg_c.set_color(p.bg_secondary);
+            msg_c.set_text_color(p.text);
+            choice_c.set_color(p.bg_secondary);
+            choice_c.set_text_color(p.text);
+
+            send_c.set_color(p.button);
+            send_c.set_label_color(p.button_text);
+            attach_c.set_color(p.button);
+            attach_c.set_label_color(p.button_text);
+            clear_chat_c.set_color(p.button);
+            clear_chat_c.set_label_color(p.button_text);
+
+            title_c.set_color(p.bg_secondary);
+            title_c.set_label_color(p.ai_accent);
+            theme_lbl_c.set_color(p.bg_secondary);
+            theme_lbl_c.set_label_color(p.muted);
+            url_lbl_c.set_color(p.bg_secondary);
+            url_lbl_c.set_label_color(p.muted);
+            key_lbl_c.set_color(p.bg_secondary);
+            key_lbl_c.set_label_color(p.muted);
+            model_lbl_c.set_color(p.bg_secondary);
+            model_lbl_c.set_label_color(p.muted);
+
+            // Utilizing ide_sidebar for IDE layout panels
+            code_flex_c.set_color(p.ide_sidebar);
+            ide_tb_c.set_color(p.bg);
+            editor_c.set_color(p.ide_editor);
+            editor_c.set_text_color(p.text);
+            open_c.set_color(p.button);
+            open_c.set_label_color(p.button_text);
+            save_c.set_color(p.button);
+            save_c.set_label_color(p.button_text);
+            run_code_c.set_color(p.button);
+            run_code_c.set_label_color(p.button_text);
+            ask_ai_c.set_color(p.button);
+            ask_ai_c.set_label_color(p.button_text);
+            status_c.set_color(p.bg);
+            status_c.set_label_color(p.muted);
+
+            term_flex_c.set_color(p.bg);
+            term_tb_c.set_color(p.bg);
+            term_title_c.set_color(p.bg);
+            term_title_c.set_label_color(p.muted);
+            term_clear_c.set_color(p.button);
+            term_clear_c.set_label_color(p.button_text);
+            term_disp_c.set_color(p.terminal_bg);
+            term_disp_c.set_text_color(p.terminal_text);
+            term_row_c.set_color(p.bg_secondary);
+            term_prompt_c.set_color(p.bg_secondary);
+            term_prompt_c.set_label_color(p.ai_accent);
+            term_in_c.set_color(p.bg_secondary);
+            term_in_c.set_text_color(p.text);
+            term_run_c.set_color(p.button);
+            term_run_c.set_label_color(p.button_text);
+
+            wind_c.redraw();
+        });
+    }
+
+    theme_choice.do_callback();
+
+    let chat_file_ref = current_chat_file;
+    while app.wait() {
+        if let Some(event) = receiver.recv() {
+            match event {
+                AppEvent::ChatResult(result) => {
+                    let mut d = data.borrow_mut();
+                    match result {
+                        Ok(reply) => {
+                            d.messages.push(Message {
+                                role: "assistant".to_owned(),
+                                content: json!(reply),
+                            });
+                        }
+                        Err(err) => {
+                            d.messages.push(Message {
+                                role: "system".to_owned(),
+                                content: json!(format!("⚠️ {}", err)),
+                            });
+                        }
+                    }
+                    save_chat_to_file(&chat_file_ref.borrow(), &d.messages);
+                    save_to_disk(&d);
+                    render_messages(&mut chat_buffer, &d.messages);
+                }
+                AppEvent::TerminalOutput(output) => {
+                    term_buffer.append(&format!("{}\n", output));
+                    let len = term_buffer.length();
+                    term_display.set_insert_position(len);
+                    term_display.show_insert_position();
+                }
+            }
+        }
+    }
+}

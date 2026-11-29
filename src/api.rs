@@ -23,10 +23,17 @@ pub fn send_chat_request(
     match res {
         Ok(data) => {
             if let Some(choice) = data.choices.first() {
-                if let Some(text) = choice.message.content.as_str() {
-                    Ok(text.to_string())
+                // Safely extract text from serde_json::Value content
+                let text = match &choice.message.content {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+
+                if text.trim().is_empty() {
+                    Err("Received an empty response from the model.".to_string())
                 } else {
-                    Ok(choice.message.content.to_string())
+                    Ok(text)
                 }
             } else {
                 Err("No response choices returned from API.".to_string())
