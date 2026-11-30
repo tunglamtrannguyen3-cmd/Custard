@@ -1,5 +1,7 @@
 use custard::api::send_chat_request;
-use custard::models::{ChatRequest, ChatResponse, Message, SavedData};
+use custard::models::{
+    ChatRequest, DEFAULT_SYSTEM_PROMPT, Message, SavedData, UnifiedChatResponse,
+};
 use custard::storage::storage_path;
 use serde_json::json;
 use std::collections::HashMap;
@@ -80,6 +82,7 @@ fn test_default_saved_data() {
     assert_eq!(data.api_url, "https://api.openai.com/v1/chat/completions");
     assert_eq!(data.model, "gpt-4o-mini");
     assert!(data.api_key.is_empty());
+    assert_eq!(data.system_prompt, DEFAULT_SYSTEM_PROMPT);
     assert_eq!(data.messages.len(), 1);
     assert_eq!(data.messages[0].role, "system");
 }
@@ -133,17 +136,22 @@ fn test_chat_response_deserialization() {
         "choices": [
             {
                 "message": {
-                    "role": "assistant",
                     "content": "Pong from AI"
                 }
             }
         ]
     }"#;
 
-    let res: ChatResponse = serde_json::from_str(json_data).expect("Failed to parse ChatResponse");
-    assert_eq!(res.choices.len(), 1);
-    assert_eq!(res.choices[0].message.role, "assistant");
-    assert_eq!(res.choices[0].message.content, json!("Pong from AI"));
+    let res: UnifiedChatResponse = serde_json::from_str(json_data).expect("Failed to parse UnifiedChatResponse");
+    match res {
+        UnifiedChatResponse::V1(v1) => {
+            assert_eq!(v1.choices.len(), 1);
+            assert_eq!(v1.choices[0].message.content, json!("Pong from AI"));
+        }
+        UnifiedChatResponse::V2(_) => {
+            panic!("Expected V1 response");
+        }
+    }
 }
 
 #[test]
@@ -163,6 +171,7 @@ fn test_saved_data_json_roundtrip() {
         api_url: "http://localhost:11434/v1/chat/completions".to_owned(),
         api_key: "ollama-dummy-key".to_owned(),
         model: "llama3".to_owned(),
+        system_prompt: "System instructions".to_owned(),
         messages: vec![
             Message {
                 role: "system".to_owned(),
@@ -181,13 +190,14 @@ fn test_saved_data_json_roundtrip() {
     assert_eq!(loaded.api_url, original.api_url);
     assert_eq!(loaded.api_key, original.api_key);
     assert_eq!(loaded.model, original.model);
+    assert_eq!(loaded.system_prompt, original.system_prompt);
     assert_eq!(loaded.messages.len(), 2);
     assert_eq!(loaded.messages[1].content, json!("Hello!"));
 }
 
 #[test]
 fn test_send_chat_request_posts_payload_and_returns_reply() {
-    let response = r#"{"choices":[{"message":{"role":"assistant","content":"Pong"}}]}"#;
+    let response = r#"{"choices":[{"message":{"content":"Pong"}}]}"#;
     let (url, server) = mock_server("200 OK", response);
     let messages = vec![Message {
         role: "user".to_owned(),
@@ -224,7 +234,7 @@ fn test_send_chat_request_reports_empty_choices() {
     let error = send_chat_request(&url, "", "test-model", &[])
         .expect_err("An empty choices list should be rejected");
 
-    assert_eq!(error, "No response choices returned from API.");
+    assert_eq!(error, "No response choices returned from v1 API.");
     server.join().expect("Mock server failed");
 }
 
@@ -237,4 +247,108 @@ fn test_send_chat_request_reports_http_errors() {
 
     assert!(error.starts_with("API request failed:"));
     server.join().expect("Mock server failed");
+}
+
+#[test]
+fn test_send_chat_request_accepts_v2_output() {
+    let (url, server) = mock_server("200 OK", r#"{"output":"V2 response"}"#);
+
+    let reply = send_chat_request(&url, "", "test-model", &[])
+        .expect("A v2 output response should succeed");
+
+    assert_eq!(reply, "V2 response");
+    server.join().expect("Mock server failed");
+}
+
+#[test]
+fn test_send_chat_request_accepts_v2_content() {
+    let (url, server) = mock_server("200 OK", r#"{"content":"V2 content"}"#);
+
+    let reply = send_chat_request(&url, "", "test-model", &[])
+        .expect("A v2 content response should succeed");
+
+    assert_eq!(reply, "V2 content");
+    server.join().expect("Mock server failed");
+}
+
+#[test]
+fn test_send_chat_request_rejects_empty_v1_response() {
+    let (url, server) = mock_server(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"   "}}]}"#,
+    );
+
+    let error = send_chat_request(&url, "", "test-model", &[])
+        .expect_err("Whitespace-only v1 content should be rejected");
+
+    assert_eq!(error, "Received an empty response from the v1 model.");
+    server.join().expect("Mock server failed");
+}
+
+#[test]
+fn test_send_chat_request_rejects_empty_v2_response() {
+    let (url, server) = mock_server("200 OK", r#"{"output":"  "}"#);
+
+    let error = send_chat_request(&url, "", "test-model", &[])
+        .expect_err("Whitespace-only v2 content should be rejected");
+
+    assert_eq!(error, "Received an empty response from the v2 model.");
+    server.join().expect("Mock server failed");
+}
+
+#[test]
+fn test_send_chat_request_reports_malformed_json() {
+    let (url, server) = mock_server("200 OK", r#"not-json"#);
+
+    let error = send_chat_request(&url, "", "test-model", &[])
+        .expect_err("Malformed JSON should be rejected");
+
+    assert!(error.starts_with("API request failed:"));
+    server.join().expect("Mock server failed");
+}
+
+#[test]
+fn test_message_supports_multimodal_array_content() {
+    let message = Message {
+        role: "user".to_owned(),
+        content: json!([
+            {"type": "text", "text": "Describe this image"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}
+        ]),
+    };
+
+    let serialized = serde_json::to_string(&message).expect("Failed to serialize multimodal message");
+    let loaded: Message = serde_json::from_str(&serialized)
+        .expect("Failed to deserialize multimodal message");
+
+    assert_eq!(loaded.role, "user");
+    assert!(loaded.content.is_array());
+    assert_eq!(loaded.content[0]["text"], "Describe this image");
+}
+
+#[test]
+fn test_saved_data_defaults_missing_system_prompt() {
+    let json_data = r#"{
+        "api_url":"https://example.test/chat",
+        "api_key":"key",
+        "model":"model",
+        "messages":[]
+    }"#;
+
+    let loaded: SavedData = serde_json::from_str(json_data)
+        .expect("Missing system_prompt should use the serde default");
+
+    assert_eq!(loaded.system_prompt, DEFAULT_SYSTEM_PROMPT);
+}
+
+#[test]
+fn test_v2_chat_response_deserialization() {
+    let res: UnifiedChatResponse = serde_json::from_str(r#"{"output":"done"}"#)
+        .expect("Failed to parse v2 ChatResponse");
+
+    let UnifiedChatResponse::V2(res) = res else {
+        panic!("Expected v2 response");
+    };
+    assert_eq!(res.output.as_deref(), Some("done"));
+    assert_eq!(res.content, None);
 }

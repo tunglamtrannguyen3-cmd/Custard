@@ -1,4 +1,5 @@
-use crate::models::{ChatRequest, ChatResponse, Message};
+use crate::models::{ChatRequest, Message, UnifiedChatResponse};
+use serde_json::Value;
 
 pub fn send_chat_request(
     url: &str,
@@ -18,25 +19,33 @@ pub fn send_chat_request(
         .json(&body)
         .send()
         .and_then(|r| r.error_for_status())
-        .and_then(|r| r.json::<ChatResponse>());
+        .and_then(|r| r.json::<UnifiedChatResponse>());
 
     match res {
-        Ok(data) => {
-            if let Some(choice) = data.choices.first() {
-                // Safely extract text from serde_json::Value content
+        Ok(UnifiedChatResponse::V1(v1_data)) => {
+            if let Some(choice) = v1_data.choices.first() {
                 let text = match &choice.message.content {
-                    serde_json::Value::String(s) => s.clone(),
-                    serde_json::Value::Null => String::new(),
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
                     other => other.to_string(),
                 };
 
                 if text.trim().is_empty() {
-                    Err("Received an empty response from the model.".to_string())
+                    Err("Received an empty response from the v1 model.".to_string())
                 } else {
                     Ok(text)
                 }
             } else {
-                Err("No response choices returned from API.".to_string())
+                Err("No response choices returned from v1 API.".to_string())
+            }
+        }
+        Ok(UnifiedChatResponse::V2(v2_data)) => {
+            let text = v2_data.output.or(v2_data.content).unwrap_or_default();
+
+            if text.trim().is_empty() {
+                Err("Received an empty response from the v2 model.".to_string())
+            } else {
+                Ok(text)
             }
         }
         Err(e) => Err(format!("API request failed: {}", e)),

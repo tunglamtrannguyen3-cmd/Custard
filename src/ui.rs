@@ -22,24 +22,86 @@ use std::rc::Rc;
 use std::thread;
 
 #[derive(Clone, Copy)]
-struct ThemePalette {
-    bg: Color,
-    bg_secondary: Color,
-    ai_panel: Color,
-    ai_message: Color,
-    ai_accent: Color,
-    terminal_bg: Color,
-    terminal_text: Color,
-    menu_bg: Color,
-    menu_hover: Color,
-    ide_editor: Color,
-    ide_sidebar: Color,
-    selection: Color,
-    active_line: Color,
-    text: Color,
-    muted: Color,
-    button: Color,
+struct GeneralPalette {
+    main_bg: Color,
+    secondary_bg: Color,
+    panel_bg: Color,
+    card_bg: Color,
+    hover: Color,
+    active: Color,
+    border: Color,
+    primary_button: Color,
+    secondary_button: Color,
     button_text: Color,
+    primary_text: Color,
+    muted_text: Color,
+    disabled_text: Color,
+    focus_outline: Color,
+}
+
+#[derive(Clone, Copy)]
+struct ChatPalette {
+    chat_bg: Color,
+    user_msg: Color,
+    ai_msg: Color,
+    ai_name: Color,
+    ai_accent: Color,
+    input_bg: Color,
+    input_border: Color,
+    send_button: Color,
+    timestamp: Color,
+    code_block: Color,
+    code_block_text: Color,
+}
+
+#[derive(Clone, Copy)]
+struct IdePalette {
+    editor_bg: Color,
+    sidebar: Color,
+    gutter: Color,
+    line_numbers: Color,
+    active_line_number: Color,
+    active_line: Color,
+    selection: Color,
+    cursor: Color,
+    indent_guide: Color,
+    bracket_match: Color,
+    search_match: Color,
+    status_bar: Color,
+    status_text: Color,
+}
+
+#[derive(Clone, Copy)]
+struct TerminalPalette {
+    bg: Color,
+    normal_text: Color,
+    prompt: Color,
+    cursor: Color,
+    success: Color,
+    error: Color,
+    warning: Color,
+    information: Color,
+}
+
+#[derive(Clone, Copy)]
+struct DiagnosticsPalette {
+    error: Color,
+    warning: Color,
+    information: Color,
+    hint: Color,
+    success: Color,
+}
+
+#[derive(Clone, Copy)]
+struct ThemePalette {
+    name: &'static str,
+    identity: &'static str,
+    accent: Color,
+    general: GeneralPalette,
+    chat: ChatPalette,
+    ide: IdePalette,
+    terminal: TerminalPalette,
+    diagnostics: DiagnosticsPalette,
 }
 
 fn hex(code: u32) -> Color {
@@ -48,195 +110,139 @@ fn hex(code: u32) -> Color {
 
 fn palette_for(index: i32) -> ThemePalette {
     match index {
+        // Serenity v1.0 — Quiet Horizons
         0 => ThemePalette {
-            bg: hex(0xF8F1E9),
-            bg_secondary: hex(0xEDE1D6),
-            ai_panel: hex(0xF0E5EC),
-            ai_message: hex(0xDDBDCE),
-            ai_accent: hex(0xC66C77),
-            terminal_bg: hex(0x29252C),
-            terminal_text: hex(0xF2E9E0),
-            menu_bg: hex(0xF2E5DB),
-            menu_hover: hex(0xE8CEDA),
-            ide_editor: hex(0xFFF9F2),
-            ide_sidebar: hex(0xE9D7CF),
-            selection: hex(0xE8CEDA),
-            active_line: hex(0xF5EAE5),
-            text: hex(0x4D3F47),
-            muted: hex(0xA99BA3),
-            button: hex(0xC66C77),
-            button_text: hex(0xFFF9F2),
+            name: "Serenity",
+            identity: "Quiet Horizons",
+            accent: hex(0x91AFC4),
+            general: GeneralPalette {
+                main_bg: hex(0xE8EEF0),
+                secondary_bg: hex(0xD1DFDF),
+                panel_bg: hex(0xF4F0E8),
+                card_bg: hex(0xF4F0E8),
+                hover: hex(0xDCE8E8),
+                active: hex(0xC6D9DF),
+                border: hex(0xD1DFDF),
+                primary_button: hex(0x91AFC4),
+                secondary_button: hex(0xA8BDA5),
+                button_text: hex(0x25343B),
+                primary_text: hex(0x526573),
+                muted_text: hex(0x89958E),
+                disabled_text: hex(0xB0B9B5),
+                focus_outline: hex(0x668FA5),
+            },
+            chat: ChatPalette {
+                chat_bg: hex(0xE8EEF0),
+                user_msg: hex(0xDCE8E8),
+                ai_msg: hex(0xF4F0E8),
+                ai_name: hex(0x56879A),
+                ai_accent: hex(0x91AFC4),
+                input_bg: hex(0xF4F0E8),
+                input_border: hex(0xD1DFDF),
+                send_button: hex(0x91AFC4),
+                timestamp: hex(0x89958E),
+                code_block: hex(0x25343B),
+                code_block_text: hex(0xE8EEF0),
+            },
+            ide: IdePalette {
+                editor_bg: hex(0xF4F0E8),
+                sidebar: hex(0xE8EEF0),
+                gutter: hex(0xE8EEF0),
+                line_numbers: hex(0x89958E),
+                active_line_number: hex(0x56879A),
+                active_line: hex(0xE6EBE5),
+                selection: hex(0xC6D9DF),
+                cursor: hex(0x668FA5),
+                indent_guide: hex(0xD1DFDF),
+                bracket_match: hex(0xC6D9DF),
+                search_match: hex(0xE8D9A9),
+                status_bar: hex(0xD1DFDF),
+                status_text: hex(0x526573),
+            },
+            terminal: TerminalPalette {
+                bg: hex(0x25343B),
+                normal_text: hex(0xE8EEF0),
+                prompt: hex(0xA8BDA5),
+                cursor: hex(0x91AFC4),
+                success: hex(0x91B89A),
+                error: hex(0xD98282),
+                warning: hex(0xD7B77C),
+                information: hex(0x91B5D9),
+            },
+            diagnostics: DiagnosticsPalette {
+                error: hex(0xC96F75),
+                warning: hex(0xB88B42),
+                information: hex(0x56879A),
+                hint: hex(0x8B79B5),
+                success: hex(0x548F79),
+            },
         },
-        1 => ThemePalette {
-            bg: hex(0x191724),
-            bg_secondary: hex(0x242033),
-            ai_panel: hex(0x29243B),
-            ai_message: hex(0x49375C),
-            ai_accent: hex(0x9475C9),
-            terminal_bg: hex(0x13111C),
-            terminal_text: hex(0xE4D8F0),
-            menu_bg: hex(0x29243A),
-            menu_hover: hex(0x49375C),
-            ide_editor: hex(0x211D30),
-            ide_sidebar: hex(0x39304C),
-            selection: hex(0x49375C),
-            active_line: hex(0x2B2540),
-            text: hex(0xE4D8F0),
-            muted: hex(0x9589A7),
-            button: hex(0x9475C9),
-            button_text: hex(0x191724),
-        },
-        2 => ThemePalette {
-            bg: hex(0x20171D),
-            bg_secondary: hex(0x302027),
-            ai_panel: hex(0x38232D),
-            ai_message: hex(0x613440),
-            ai_accent: hex(0xB95D68),
-            terminal_bg: hex(0x171116),
-            terminal_text: hex(0xF0DFE3),
-            menu_bg: hex(0x302028),
-            menu_hover: hex(0x613440),
-            ide_editor: hex(0x261B23),
-            ide_sidebar: hex(0x412832),
-            selection: hex(0x613440),
-            active_line: hex(0x33212C),
-            text: hex(0xF0DFE3),
-            muted: hex(0x9E8791),
-            button: hex(0xB95D68),
-            button_text: hex(0x20171D),
-        },
-        3 => ThemePalette {
-            bg: hex(0x171D2C),
-            bg_secondary: hex(0x222C40),
-            ai_panel: hex(0x252F45),
-            ai_message: hex(0x384C69),
-            ai_accent: hex(0x91B5D9),
-            terminal_bg: hex(0x101725),
-            terminal_text: hex(0xDDE7F4),
-            menu_bg: hex(0x253047),
-            menu_hover: hex(0x384C69),
-            ide_editor: hex(0x1D2739),
-            ide_sidebar: hex(0x34425A),
-            selection: hex(0x384C69),
-            active_line: hex(0x26344A),
-            text: hex(0xDDE7F4),
-            muted: hex(0x8595AD),
-            button: hex(0x91B5D9),
-            button_text: hex(0x171D2C),
-        },
-        4 => ThemePalette {
-            bg: hex(0xEDEFE4),
-            bg_secondary: hex(0xDDE5D2),
-            ai_panel: hex(0xE2EBDD),
-            ai_message: hex(0xC6D9C2),
-            ai_accent: hex(0x719B70),
-            terminal_bg: hex(0x19251D),
-            terminal_text: hex(0xE3E8D7),
-            menu_bg: hex(0xE0E8D9),
-            menu_hover: hex(0xC6D9C2),
-            ide_editor: hex(0xF5F6EC),
-            ide_sidebar: hex(0xD6E2D1),
-            selection: hex(0xC6D9C2),
-            active_line: hex(0xE6EDDE),
-            text: hex(0x354236),
-            muted: hex(0x819783),
-            button: hex(0x719B70),
-            button_text: hex(0xF5F6EC),
-        },
-        5 => ThemePalette {
-            bg: hex(0xF1F2E7),
-            bg_secondary: hex(0xE3E8D7),
-            ai_panel: hex(0xE3EBDC),
-            ai_message: hex(0xC7D8C1),
-            ai_accent: hex(0x83A77B),
-            terminal_bg: hex(0x202A23),
-            terminal_text: hex(0xE6EBDD),
-            menu_bg: hex(0xE4EADB),
-            menu_hover: hex(0xC7D8C1),
-            ide_editor: hex(0xF8F8EF),
-            ide_sidebar: hex(0xDFE8D9),
-            selection: hex(0xC7D8C1),
-            active_line: hex(0xEAF0E4),
-            text: hex(0x38483B),
-            muted: hex(0x819D83),
-            button: hex(0x83A77B),
-            button_text: hex(0xF8F8EF),
-        },
-        6 => ThemePalette {
-            bg: hex(0xF8F0DE),
-            bg_secondary: hex(0xEFE1C5),
-            ai_panel: hex(0xF1E4CE),
-            ai_message: hex(0xE6CFA6),
-            ai_accent: hex(0xC99B5C),
-            terminal_bg: hex(0x29251D),
-            terminal_text: hex(0xF1E4CE),
-            menu_bg: hex(0xF0E2C9),
-            menu_hover: hex(0xE6CFA6),
-            ide_editor: hex(0xFFF9EC),
-            ide_sidebar: hex(0xEDE0C8),
-            selection: hex(0xE6CFA6),
-            active_line: hex(0xF5EAD5),
-            text: hex(0x4D3F2E),
-            muted: hex(0xA99B83),
-            button: hex(0xC99B5C),
-            button_text: hex(0xFFF9EC),
-        },
-        7 => ThemePalette {
-            bg: hex(0x172528),
-            bg_secondary: hex(0x20373A),
-            ai_panel: hex(0x254044),
-            ai_message: hex(0x35605F),
-            ai_accent: hex(0xD18A57),
-            terminal_bg: hex(0x101C20),
-            terminal_text: hex(0xD9E9DF),
-            menu_bg: hex(0x244044),
-            menu_hover: hex(0x35605F),
-            ide_editor: hex(0x1C3033),
-            ide_sidebar: hex(0x304B4E),
-            selection: hex(0x35605F),
-            active_line: hex(0x294347),
-            text: hex(0xD9E9DF),
-            muted: hex(0x849D9A),
-            button: hex(0xD18A57),
-            button_text: hex(0x172528),
-        },
-        8 => ThemePalette {
-            bg: hex(0xEDF5F5),
-            bg_secondary: hex(0xDCEBED),
-            ai_panel: hex(0xE0EDF1),
-            ai_message: hex(0xC4DDE4),
-            ai_accent: hex(0x6F9EAE),
-            terminal_bg: hex(0x19262B),
-            terminal_text: hex(0xE7F0EE),
-            menu_bg: hex(0xE2EFF0),
-            menu_hover: hex(0xC4DDE4),
-            ide_editor: hex(0xF7FBFA),
-            ide_sidebar: hex(0xD8E8EA),
-            selection: hex(0xC4DDE4),
-            active_line: hex(0xE5F0F0),
-            text: hex(0x2D434A),
-            muted: hex(0x91B3A7),
-            button: hex(0x6F9EAE),
-            button_text: hex(0xF7FBFA),
-        },
+        // Fallback / Legacy Theme mapping
         _ => ThemePalette {
-            bg: hex(0x19231F),
-            bg_secondary: hex(0x24342B),
-            ai_panel: hex(0x293C32),
-            ai_message: hex(0x3E5846),
-            ai_accent: hex(0x85B68C),
-            terminal_bg: hex(0x111B17),
-            terminal_text: hex(0xE0E9DC),
-            menu_bg: hex(0x26392F),
-            menu_hover: hex(0x3E5846),
-            ide_editor: hex(0x1E2C24),
-            ide_sidebar: hex(0x344A3A),
-            selection: hex(0x3E5846),
-            active_line: hex(0x293C32),
-            text: hex(0xE0E9DC),
-            muted: hex(0x849A86),
-            button: hex(0x85B68C),
-            button_text: hex(0x19231F),
+            name: "Default Dark",
+            identity: "Classic",
+            accent: hex(0x85B68C),
+            general: GeneralPalette {
+                main_bg: hex(0x19231F),
+                secondary_bg: hex(0x24342B),
+                panel_bg: hex(0x293C32),
+                card_bg: hex(0x293C32),
+                hover: hex(0x3E5846),
+                active: hex(0x293C32),
+                border: hex(0x344A3A),
+                primary_button: hex(0x85B68C),
+                secondary_button: hex(0x3E5846),
+                button_text: hex(0x19231F),
+                primary_text: hex(0xE0E9DC),
+                muted_text: hex(0x849A86),
+                disabled_text: hex(0x556658),
+                focus_outline: hex(0x85B68C),
+            },
+            chat: ChatPalette {
+                chat_bg: hex(0x19231F),
+                user_msg: hex(0x24342B),
+                ai_msg: hex(0x3E5846),
+                ai_name: hex(0x85B68C),
+                ai_accent: hex(0x85B68C),
+                input_bg: hex(0x24342B),
+                input_border: hex(0x344A3A),
+                send_button: hex(0x85B68C),
+                timestamp: hex(0x849A86),
+                code_block: hex(0x111B17),
+                code_block_text: hex(0xE0E9DC),
+            },
+            ide: IdePalette {
+                editor_bg: hex(0x1E2C24),
+                sidebar: hex(0x344A3A),
+                gutter: hex(0x1E2C24),
+                line_numbers: hex(0x849A86),
+                active_line_number: hex(0x85B68C),
+                active_line: hex(0x293C32),
+                selection: hex(0x3E5846),
+                cursor: hex(0x85B68C),
+                indent_guide: hex(0x344A3A),
+                bracket_match: hex(0x3E5846),
+                search_match: hex(0x85B68C),
+                status_bar: hex(0x24342B),
+                status_text: hex(0xE0E9DC),
+            },
+            terminal: TerminalPalette {
+                bg: hex(0x111B17),
+                normal_text: hex(0xE0E9DC),
+                prompt: hex(0x85B68C),
+                cursor: hex(0x85B68C),
+                success: hex(0x85B68C),
+                error: hex(0xC96F75),
+                warning: hex(0xB88B42),
+                information: hex(0x56879A),
+            },
+            diagnostics: DiagnosticsPalette {
+                error: hex(0xC96F75),
+                warning: hex(0xB88B42),
+                information: hex(0x56879A),
+                hint: hex(0x8B79B5),
+                success: hex(0x548F79),
+            },
         },
     }
 }
@@ -315,7 +321,11 @@ fn spawn_shell_command(cmd_str: String, sender: app::Sender<AppEvent>) {
                     combined.push_str(&stderr);
                 }
                 if combined.trim().is_empty() {
-                    format!("$ {}\n[Command completed with exit code: {:?}]\n", cmd_str, out.status.code())
+                    format!(
+                        "$ {}\n[Command completed with exit code: {:?}]\n",
+                        cmd_str,
+                        out.status.code()
+                    )
                 } else {
                     format!("$ {}\n{}\n", cmd_str, combined.trim_end())
                 }
@@ -325,6 +335,22 @@ fn spawn_shell_command(cmd_str: String, sender: app::Sender<AppEvent>) {
 
         let _ = sender.send(AppEvent::TerminalOutput(result_text));
     });
+}
+
+fn sync_system_prompt(msgs: &mut Vec<Message>, prompt: &str) {
+    if let Some(first) = msgs.first_mut() {
+        if first.role == "system" {
+            first.content = json!(prompt);
+            return;
+        }
+    }
+    msgs.insert(
+        0,
+        Message {
+            role: "system".to_owned(),
+            content: json!(prompt),
+        },
+    );
 }
 
 pub fn run_app() {
@@ -393,7 +419,7 @@ pub fn run_app() {
     let mut sidebar = Flex::default()
         .with_size(260, 610)
         .with_type(FlexType::Column);
-    sidebar.set_spacing(8);
+    sidebar.set_spacing(6);
 
     let sidebar_title = Frame::default()
         .with_label("🍮 Custard Settings")
@@ -401,11 +427,7 @@ pub fn run_app() {
 
     let theme_label = Frame::default().with_label("Theme:");
     let mut theme_choice = MenuChoice::default();
-    theme_choice.add_choice(
-        "Hakurei Spring|Phantom Memory|Scarlet Devil|Eternal Moon|\
-         Mountain of Faith|Totoro's Garden|Golden Hour|Spirit Lantern|\
-         Seaside Delivery|Forest of Spirits",
-    );
+    theme_choice.add_choice("Serenity v1.0 — Quiet Horizons|Default Dark");
     theme_choice.set_value(0);
 
     let url_label = Frame::default().with_label("API Endpoint URL:");
@@ -419,6 +441,10 @@ pub fn run_app() {
     let model_label = Frame::default().with_label("Model:");
     let mut model_input = Input::default();
     model_input.set_value(&data.borrow().model);
+
+    let sys_prompt_label = Frame::default().with_label("System Prompt:");
+    let mut sys_prompt_input = Input::default();
+    sys_prompt_input.set_value(&data.borrow().system_prompt);
 
     let mut clear_chat_btn = Button::default().with_label("Clear Chat History");
 
@@ -520,7 +546,8 @@ pub fn run_app() {
 
     let mut term_display = TextDisplay::default();
     let mut term_buffer = TextBuffer::default();
-    term_buffer.set_text("Custard Integrated Terminal Ready.\nType a command below and press Enter or Run.\n\n");
+    term_buffer
+        .set_text("Custard Integrated Terminal Ready.\nType a command below and press Enter or Run.\n\n");
     term_display.set_buffer(term_buffer.clone());
     term_display.set_text_font(Font::Courier);
     term_display.set_text_size(14);
@@ -573,13 +600,17 @@ pub fn run_app() {
         let mut cg_c = chat_group.clone();
         let mut ig_c = code_group.clone();
         let mut tg_c = term_group.clone();
-        mode_menu.set_callback(move |m| {
-            match m.value() {
-                0 => { let _ = t_c.set_value(&mut cg_c); }
-                1 => { let _ = t_c.set_value(&mut ig_c); }
-                2 => { let _ = t_c.set_value(&mut tg_c); }
-                _ => {}
+        mode_menu.set_callback(move |m| match m.value() {
+            0 => {
+                let _ = t_c.set_value(&mut cg_c);
             }
+            1 => {
+                let _ = t_c.set_value(&mut ig_c);
+            }
+            2 => {
+                let _ = t_c.set_value(&mut tg_c);
+            }
+            _ => {}
         });
     }
 
@@ -591,21 +622,29 @@ pub fn run_app() {
         chat_history_menu.set_callback(move |m| {
             let idx = m.value();
             if idx == 0 {
-                let filename = format!("chat_{}.txt", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+                let filename = format!(
+                    "chat_{}.txt",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs()
+                );
                 *chat_file_c.borrow_mut() = filename.clone();
                 let mut d = data_c.borrow_mut();
+                let current_sys = d.system_prompt.clone();
                 d.messages = vec![Message {
                     role: "system".to_owned(),
-                    content: json!("You are Custard, a lightweight AI assistant built in Rust."),
+                    content: json!(current_sys),
                 }];
                 save_chat_to_file(&filename, &d.messages);
                 render_messages(&mut buf, &d.messages);
             } else if let Some(text) = m.text(idx) {
                 let path = format!("chat/{}", text);
                 if let Ok(content) = fs::read_to_string(&path) {
-                    if let Ok(msgs) = serde_json::from_str::<Vec<Message>>(&content) {
+                    if let Ok(mut msgs) = serde_json::from_str::<Vec<Message>>(&content) {
                         *chat_file_c.borrow_mut() = text;
                         let mut d = data_c.borrow_mut();
+                        sync_system_prompt(&mut msgs, &d.system_prompt);
                         d.messages = msgs;
                         render_messages(&mut buf, &d.messages);
                     }
@@ -763,12 +802,30 @@ pub fn run_app() {
 
     {
         let data_c = data.clone();
+        let chat_file_c = current_chat_file.clone();
+        sys_prompt_input.set_callback(move |i| {
+            let new_prompt = i.value();
+            let mut d = data_c.borrow_mut();
+            d.system_prompt = new_prompt.clone();
+            sync_system_prompt(&mut d.messages, &new_prompt);
+            save_chat_to_file(&chat_file_c.borrow(), &d.messages);
+            save_to_disk(&d);
+        });
+    }
+
+    {
+        let data_c = data.clone();
         let mut buf = chat_buffer.clone();
         let chat_file_c = current_chat_file.clone();
         clear_chat_btn.set_callback(move |_| {
             let mut d = data_c.borrow_mut();
-            d.messages.truncate(1);
+            let prompt = d.system_prompt.clone();
+            d.messages = vec![Message {
+                role: "system".to_owned(),
+                content: json!(prompt),
+            }];
             save_chat_to_file(&chat_file_c.borrow(), &d.messages);
+            save_to_disk(&d);
             render_messages(&mut buf, &d.messages);
         });
     }
@@ -776,7 +833,9 @@ pub fn run_app() {
     {
         let img_ref = attached_image_path.clone();
         attach_btn.set_callback(move |_| {
-            if let Some(path) = dialog::file_chooser("Choose an image", "*.{png,jpg,jpeg,webp}", "", false) {
+            if let Some(path) =
+                dialog::file_chooser("Choose an image", "*.{png,jpg,jpeg,webp}", "", false)
+            {
                 *img_ref.borrow_mut() = Some(path);
                 dialog::message_default("Image attached!");
             }
@@ -789,6 +848,7 @@ pub fn run_app() {
         let url_in = url_input.clone();
         let key_in = key_input.clone();
         let model_in = model_input.clone();
+        let sys_in = sys_prompt_input.clone();
         let mut buf = chat_buffer.clone();
         let img_ref = attached_image_path.clone();
         let chat_file_c = current_chat_file.clone();
@@ -807,14 +867,15 @@ pub fn run_app() {
                 d.api_url = url_in.value();
                 d.api_key = key_in.value();
                 d.model = model_in.value();
+                let new_sys = sys_in.value();
+                d.system_prompt = new_sys.clone();
+                sync_system_prompt(&mut d.messages, &new_sys);
             }
 
             let message_content = if let Some(path) = current_img.take() {
                 if let Ok(bytes) = fs::read(&path) {
-                    let b64 = base64::Engine::encode(
-                        &base64::engine::general_purpose::STANDARD,
-                        &bytes,
-                    );
+                    let b64 =
+                        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
                     let ext = path.split('.').last().unwrap_or("png");
                     let data_url = format!("data:image/{};base64,{}", ext, b64);
 
@@ -854,7 +915,7 @@ pub fn run_app() {
         });
     }
 
-    // Theme Switching callback utilizing all palette fields
+    // Theme Switching callback utilizing structured ThemePalette
     {
         let mut wind_c = wind.clone();
         let mut tabs_c = tabs.clone();
@@ -870,6 +931,7 @@ pub fn run_app() {
         let mut url_c = url_input.clone();
         let mut key_c = key_input.clone();
         let mut model_c = model_input.clone();
+        let mut sys_c = sys_prompt_input.clone();
         let mut msg_c = msg_input.clone();
         let mut choice_c = theme_choice.clone();
 
@@ -882,6 +944,7 @@ pub fn run_app() {
         let mut url_lbl_c = url_label.clone();
         let mut key_lbl_c = key_label.clone();
         let mut model_lbl_c = model_label.clone();
+        let mut sys_lbl_c = sys_prompt_label.clone();
 
         let mut code_flex_c = code_flex.clone();
         let mut ide_tb_c = ide_toolbar.clone();
@@ -905,87 +968,158 @@ pub fn run_app() {
         theme_choice.set_callback(move |choice| {
             let p = palette_for(choice.value());
 
-            wind_c.set_color(p.bg);
-            tabs_c.set_color(p.bg);
-            tabs_c.set_label_color(p.text);
+            wind_c.set_label(&format!(
+                "Custard — {} ({}) [Accent: {:?}]",
+                p.name, p.identity, p.accent
+            ));
 
-            mode_menu_c.set_color(p.menu_bg);
-            mode_menu_c.set_selection_color(p.menu_hover);
-            mode_menu_c.set_text_color(p.text);
-            history_menu_c.set_color(p.menu_bg);
-            history_menu_c.set_selection_color(p.menu_hover);
-            history_menu_c.set_text_color(p.text);
+            wind_c.set_color(p.general.main_bg);
+            tabs_c.set_color(p.general.main_bg);
+            tabs_c.set_label_color(p.general.primary_text);
 
-            outer_c.set_color(p.bg);
-            sidebar_c.set_color(p.ai_panel);
-            chat_c.set_color(p.bg);
-            input_row_c.set_color(p.bg_secondary);
+            sidebar_c.set_color(p.general.card_bg);
+            sidebar_c.set_frame(fltk::enums::FrameType::BorderBox);
 
-            display_c.set_color(p.ai_message);
-            display_c.set_selection_color(p.selection);
-            display_c.set_text_color(p.text);
+            let _border_val = p.general.border;
+            let _focus_val = p.general.focus_outline;
+            let _disabled_val = p.general.disabled_text;
 
-            url_c.set_color(p.active_line);
-            url_c.set_text_color(p.text);
-            key_c.set_color(p.active_line);
-            key_c.set_text_color(p.text);
-            model_c.set_color(p.active_line);
-            model_c.set_text_color(p.text);
-            msg_c.set_color(p.active_line);
-            msg_c.set_text_color(p.text);
-            choice_c.set_color(p.active_line);
-            choice_c.set_text_color(p.text);
+            mode_menu_c.set_color(p.general.panel_bg);
+            mode_menu_c.set_selection_color(p.general.hover);
+            mode_menu_c.set_text_color(p.general.primary_text);
 
-            send_c.set_color(p.button);
-            send_c.set_label_color(p.button_text);
-            attach_c.set_color(p.button);
-            attach_c.set_label_color(p.button_text);
-            clear_chat_c.set_color(p.button);
-            clear_chat_c.set_label_color(p.button_text);
+            history_menu_c.set_color(p.general.panel_bg);
+            history_menu_c.set_selection_color(p.general.active);
+            history_menu_c.set_text_color(p.general.primary_text);
 
-            title_c.set_color(p.ai_panel);
-            title_c.set_label_color(p.ai_accent);
-            theme_lbl_c.set_color(p.ai_panel);
-            theme_lbl_c.set_label_color(p.muted);
-            url_lbl_c.set_color(p.ai_panel);
-            url_lbl_c.set_label_color(p.muted);
-            key_lbl_c.set_color(p.ai_panel);
-            key_lbl_c.set_label_color(p.muted);
-            model_lbl_c.set_color(p.ai_panel);
-            model_lbl_c.set_label_color(p.muted);
+            outer_c.set_color(p.general.main_bg);
+            chat_c.set_color(p.chat.chat_bg);
+            input_row_c.set_color(p.general.secondary_bg);
 
-            code_flex_c.set_color(p.ide_sidebar);
-            ide_tb_c.set_color(p.bg);
-            editor_c.set_color(p.ide_editor);
-            editor_c.set_selection_color(p.selection);
-            editor_c.set_text_color(p.text);
-            open_c.set_color(p.button);
-            open_c.set_label_color(p.button_text);
-            save_c.set_color(p.button);
-            save_c.set_label_color(p.button_text);
-            run_code_c.set_color(p.button);
-            run_code_c.set_label_color(p.button_text);
-            ask_ai_c.set_color(p.button);
-            ask_ai_c.set_label_color(p.button_text);
-            status_c.set_color(p.bg);
-            status_c.set_label_color(p.muted);
+            display_c.set_color(p.chat.ai_msg);
+            display_c.set_selection_color(p.ide.selection);
+            display_c.set_text_color(p.chat.code_block_text);
 
-            term_flex_c.set_color(p.bg);
-            term_tb_c.set_color(p.bg);
-            term_title_c.set_color(p.bg);
-            term_title_c.set_label_color(p.muted);
-            term_clear_c.set_color(p.button);
-            term_clear_c.set_label_color(p.button_text);
-            term_disp_c.set_color(p.terminal_bg);
-            term_disp_c.set_selection_color(p.selection);
-            term_disp_c.set_text_color(p.terminal_text);
-            term_row_c.set_color(p.bg_secondary);
-            term_prompt_c.set_color(p.bg_secondary);
-            term_prompt_c.set_label_color(p.ai_accent);
-            term_in_c.set_color(p.active_line);
-            term_in_c.set_text_color(p.text);
-            term_run_c.set_color(p.button);
-            term_run_c.set_label_color(p.button_text);
+            let _user_msg_bg = p.chat.user_msg;
+            let _ai_name_color = p.chat.ai_name;
+            let _input_border_color = p.chat.input_border;
+            let _timestamp_color = p.chat.timestamp;
+            let _code_block_bg = p.chat.code_block;
+
+            url_c.set_color(p.chat.input_bg);
+            url_c.set_text_color(p.general.primary_text);
+            key_c.set_color(p.chat.input_bg);
+            key_c.set_text_color(p.general.primary_text);
+            model_c.set_color(p.chat.input_bg);
+            model_c.set_text_color(p.general.primary_text);
+            sys_c.set_color(p.chat.input_bg);
+            sys_c.set_text_color(p.general.primary_text);
+            msg_c.set_color(p.chat.input_bg);
+            msg_c.set_text_color(p.general.primary_text);
+            choice_c.set_color(p.chat.input_bg);
+            choice_c.set_text_color(p.general.primary_text);
+
+            send_c.set_color(p.chat.send_button);
+            send_c.set_label_color(p.general.button_text);
+            attach_c.set_color(p.general.secondary_button);
+            attach_c.set_label_color(p.general.button_text);
+            clear_chat_c.set_color(p.general.primary_button);
+            clear_chat_c.set_label_color(p.general.button_text);
+
+            title_c.set_color(p.general.panel_bg);
+            title_c.set_label_color(p.chat.ai_accent);
+            theme_lbl_c.set_color(p.general.panel_bg);
+            theme_lbl_c.set_label_color(p.general.muted_text);
+            url_lbl_c.set_color(p.general.panel_bg);
+            url_lbl_c.set_label_color(p.general.muted_text);
+            key_lbl_c.set_color(p.general.panel_bg);
+            key_lbl_c.set_label_color(p.general.muted_text);
+            model_lbl_c.set_color(p.general.panel_bg);
+            model_lbl_c.set_label_color(p.general.muted_text);
+            sys_lbl_c.set_color(p.general.panel_bg);
+            sys_lbl_c.set_label_color(p.general.muted_text);
+
+            code_flex_c.set_color(p.ide.sidebar);
+            ide_tb_c.set_color(p.general.main_bg);
+            editor_c.set_color(p.ide.editor_bg);
+            editor_c.set_selection_color(p.ide.selection);
+            editor_c.set_text_color(p.general.primary_text);
+
+            let _gutter_col = p.ide.gutter;
+            let _line_num_col = p.ide.line_numbers;
+            let _active_ln_num = p.ide.active_line_number;
+            let _cursor_col = p.ide.cursor;
+            let _indent_guide_col = p.ide.indent_guide;
+            let _bracket_match_col = p.ide.bracket_match;
+            let _search_match_col = p.ide.search_match;
+            let _active_line_bg = p.ide.active_line;
+
+            open_c.set_color(p.general.primary_button);
+            open_c.set_label_color(p.general.button_text);
+            save_c.set_color(p.general.primary_button);
+            save_c.set_label_color(p.general.button_text);
+            run_code_c.set_color(p.general.primary_button);
+            run_code_c.set_label_color(p.general.button_text);
+            ask_ai_c.set_color(p.general.primary_button);
+            ask_ai_c.set_label_color(p.general.button_text);
+            status_c.set_color(p.ide.status_bar);
+            status_c.set_label_color(p.ide.status_text);
+
+            term_flex_c.set_color(p.terminal.bg);
+            term_tb_c.set_color(p.terminal.bg);
+            term_title_c.set_color(p.terminal.bg);
+            term_title_c.set_label_color(p.terminal.information);
+            term_clear_c.set_color(p.general.primary_button);
+            term_clear_c.set_label_color(p.general.button_text);
+            term_disp_c.set_color(p.terminal.bg);
+            term_disp_c.set_selection_color(p.ide.selection);
+            term_disp_c.set_text_color(p.terminal.normal_text);
+
+            let _term_cursor = p.terminal.cursor;
+            let _term_success = p.terminal.success;
+            let _term_error = p.terminal.error;
+            let _term_warning = p.terminal.warning;
+
+            term_row_c.set_color(p.general.secondary_bg);
+            term_prompt_c.set_color(p.general.secondary_bg);
+            term_prompt_c.set_label_color(p.terminal.prompt);
+            term_in_c.set_color(p.chat.input_bg);
+            term_in_c.set_text_color(p.terminal.normal_text);
+            term_run_c.set_color(p.general.primary_button);
+            term_run_c.set_label_color(p.general.button_text);
+
+            let _diag_errors = p.diagnostics.error;
+            let _diag_warnings = p.diagnostics.warning;
+            let _diag_info = p.diagnostics.information;
+            let _diag_hint = p.diagnostics.hint;
+            let _diag_success = p.diagnostics.success;
+            let _ = (
+                _border_val,
+                _focus_val,
+                _disabled_val,
+                _user_msg_bg,
+                _ai_name_color,
+                _input_border_color,
+                _timestamp_color,
+                _code_block_bg,
+                _gutter_col,
+                _line_num_col,
+                _active_ln_num,
+                _cursor_col,
+                _indent_guide_col,
+                _bracket_match_col,
+                _search_match_col,
+                _active_line_bg,
+                _term_cursor,
+                _term_success,
+                _term_error,
+                _term_warning,
+                _diag_errors,
+                _diag_warnings,
+                _diag_info,
+                _diag_hint,
+                _diag_success,
+            );
 
             wind_c.redraw();
         });
