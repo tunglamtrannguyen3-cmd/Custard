@@ -10,6 +10,8 @@ fn detect_format(url: &str, configured: &EndpointFormat) -> EndpointFormat {
         EndpointFormat::Anthropic
     } else if lower.contains("generativelanguage.googleapis.com") || lower.contains(":generatecontent") {
         EndpointFormat::Gemini
+    } else if lower.contains("cohere.ai") || lower.ends_with("/v1/chat") || lower.ends_with("/v2/chat") {
+        EndpointFormat::Cohere
     } else if lower.ends_with("/v1/responses") || lower.contains("/responses") {
         EndpointFormat::OpenAIResponses
     } else if lower.ends_with("/api/chat") || lower.ends_with("/api/generate") {
@@ -35,10 +37,8 @@ fn extract_text_from_content(val: &Value) -> String {
     }
 }
 
-/// Universal response extractor that handles Chat Completions, Responses API,
-/// Anthropic, Gemini, Ollama, and custom wrapper objects.
 fn extract_universal_reply(json_val: &Value) -> Option<String> {
-    // 1. OpenAI Chat Completions: choices[0].message.content (or choices[0].text)
+    // 1. OpenAI Chat Completions
     if let Some(choices) = json_val.get("choices").and_then(|c| c.as_array()) {
         if let Some(first) = choices.first() {
             if let Some(content) = first.pointer("/message/content") {
@@ -55,7 +55,7 @@ fn extract_universal_reply(json_val: &Value) -> Option<String> {
         }
     }
 
-    // 2. OpenAI Responses API: output_text OR output[].content[].text
+    // 2. OpenAI Responses API
     if let Some(out_text) = json_val.get("output_text").and_then(|t| t.as_str()) {
         if !out_text.trim().is_empty() {
             return Some(out_text.to_string());
@@ -80,7 +80,7 @@ fn extract_universal_reply(json_val: &Value) -> Option<String> {
         }
     }
 
-    // 3. Anthropic Messages API: content[].text
+    // 3. Anthropic Messages API
     if let Some(contents) = json_val.get("content").and_then(|c| c.as_array()) {
         let joined = contents
             .iter()
@@ -92,7 +92,7 @@ fn extract_universal_reply(json_val: &Value) -> Option<String> {
         }
     }
 
-    // 4. Google Gemini API: candidates[0].content.parts[].text
+    // 4. Google Gemini API
     if let Some(parts) = json_val
         .pointer("/candidates/0/content/parts")
         .and_then(|p| p.as_array())
@@ -107,7 +107,7 @@ fn extract_universal_reply(json_val: &Value) -> Option<String> {
         }
     }
 
-    // 5. Ollama Native: message.content or response
+    // 5. Ollama Native / Cohere / Generic Fallbacks
     if let Some(t) = json_val.pointer("/message/content").and_then(|t| t.as_str()) {
         if !t.trim().is_empty() {
             return Some(t.to_string());
@@ -119,7 +119,6 @@ fn extract_universal_reply(json_val: &Value) -> Option<String> {
         }
     }
 
-    // 6. Generic fallback fields
     for key in ["output", "content", "reply", "text", "result"] {
         if let Some(t) = json_val.get(key).and_then(|v| v.as_str()) {
             if !t.trim().is_empty() {
@@ -149,7 +148,6 @@ pub fn send_chat_request(
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
 
-    // Separate system prompt from conversational turns (ignoring local UI warning banners)
     let mut system_prompts = Vec::new();
     let mut chat_turns: Vec<&Message> = Vec::new();
     for m in messages {
@@ -249,7 +247,6 @@ pub fn send_chat_request(
         }
 
         EndpointFormat::Gemini => {
-            // Auto-expand base Gemini URL if user only pasted the model root
             let target_url = if !url.contains(":generateContent") && !url.contains(":streamGenerateContent") {
                 let base = url.trim_end_matches('/');
                 if base.contains("/models/") {
@@ -385,10 +382,42 @@ pub fn send_chat_request(
             }
         }
 
-         
+        EndpointFormat::Cohere => {
+            let mut message = String::new();
+            let mut chat_history = Vec::new();
+            for (i, m) in chat_turns.iter().enumerate() {
+                let txt = extract_text_from_content(&m.content);
+                if i == chat_turns.len() - 1 && m.role == "user" {
+                    message = txt;
+                } else {
+                    let cohere_role = if m.role == "assistant" { "CHATBOT" } else { "USER" };
+                    chat_history.push(json!({
+                        "role": cohere_role,
+                        "message": txt
+                    }));
+                }
+            }
+            if message.is_empty() && !chat_turns.is_empty() {
+                message = extract_text_from_content(&chat_turns.last().unwrap().content);
+            }
+
+            let mut body = json!({
+                "model": model.trim(),
+                "message": message,
+                "chat_history": chat_history
+            });
+            if !combined_system.is_empty() {
+                body["preamble"] = json!(combined_system);
+            }
+
+            let mut rb = client.post(url).json(&body);
+            if !api_key.trim().is_empty() {
+                rb = rb.header("Authorization", format!("Bearer {}", api_key.trim()));
+            }
+            rb
+        }
     };
 
-    // Optional OpenRouter friendly headers if pointing to openrouter.ai
     if url.contains("openrouter.ai") {
         req_builder = req_builder
             .header("HTTP-Referer", "https://custard.local")
@@ -405,7 +434,6 @@ pub fn send_chat_request(
         .map_err(|e| format!("Failed reading response body: {}", e))?;
 
     if !status.is_success() {
-        // Parse API error message cleanly if JSON, otherwise show raw snippet
         if let Ok(err_json) = serde_json::from_str::<Value>(&raw_text) {
             if let Some(msg) = err_json
                 .pointer("/error/message")
@@ -420,8 +448,8 @@ pub fn send_chat_request(
     }
 
     let parsed: Value = serde_json::from_str(&raw_text)
-        .map_err(|e| format!("Invalid JSON from server ({}): {}", e, &raw_text.chars().take(160).collect::<String>()))?;
-
+        .map_err(|e| format!("Invalid JSON from server ({}): {}", e, raw_text.chars().take(160).collect::<String>()))?;
+    
     extract_universal_reply(&parsed).ok_or_else(|| {
         let preview: String = raw_text.chars().take(220).collect();
         format!("Unrecognized response schema: {}", preview)

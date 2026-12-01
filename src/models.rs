@@ -1,20 +1,16 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub enum EndpointFormat {
+    #[default]
     Auto,
     OpenAIChat,      // /v1/chat/completions (OpenAI, OpenRouter, Groq, DeepSeek, LM Studio, vLLM)
     OpenAIResponses, // /v1/responses (OpenAI Responses API)
     Anthropic,       // /v1/messages (Claude)
     Gemini,          // /v1beta/models/{model}:generateContent
     OllamaNative,    // /api/chat or /api/generate
-}
-
-impl Default for EndpointFormat {
-    fn default() -> Self {
-        Self::Auto
-    }
+    Cohere,          // Cohere Chat API
 }
 
 impl EndpointFormat {
@@ -25,6 +21,7 @@ impl EndpointFormat {
             3 => Self::Anthropic,
             4 => Self::Gemini,
             5 => Self::OllamaNative,
+            6 => Self::Cohere,
             _ => Self::Auto,
         }
     }
@@ -37,6 +34,7 @@ impl EndpointFormat {
             Self::Anthropic => 3,
             Self::Gemini => 4,
             Self::OllamaNative => 5,
+            Self::Cohere => 6,
         }
     }
 }
