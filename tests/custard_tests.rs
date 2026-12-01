@@ -1,30 +1,34 @@
 use custard::api::send_chat_request;
-use custard::models::{
-    ChatRequest, DEFAULT_SYSTEM_PROMPT, Message, SavedData, UnifiedChatResponse,
+use custard::models::{EndpointFormat, Message, SavedData, DEFAULT_SYSTEM_PROMPT};
+use custard::storage::{
+    list_saved_chats, load_chat_from_disk, load_from_disk, save_chat_to_disk, save_to_disk,
+    storage_path,
 };
-use custard::storage::storage_path;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Mutex;
 use std::thread;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct MockRequest {
     request_line: String,
     headers: HashMap<String, String>,
-    body: String,
+    body: Value,
 }
 
 fn mock_server(status: &str, response_body: &str) -> (String, thread::JoinHandle<MockRequest>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind mock server");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind mock server");
     let address = listener
         .local_addr()
-        .expect("Failed to get mock server address");
+        .expect("failed to get mock server address");
     let status = status.to_owned();
     let response_body = response_body.to_owned();
 
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("Failed to accept API request");
+        let (stream, _) = listener.accept().expect("failed to accept request");
         read_request(stream, &status, &response_body)
     });
 
@@ -36,12 +40,12 @@ fn read_request(stream: TcpStream, status: &str, response_body: &str) -> MockReq
     let mut request_line = String::new();
     reader
         .read_line(&mut request_line)
-        .expect("Failed to read request line");
+        .expect("failed to read request line");
 
     let mut headers = HashMap::new();
     loop {
         let mut line = String::new();
-        reader.read_line(&mut line).expect("Failed to read headers");
+        reader.read_line(&mut line).expect("failed to read headers");
         if line == "\r\n" || line.is_empty() {
             break;
         }
@@ -50,15 +54,16 @@ fn read_request(stream: TcpStream, status: &str, response_body: &str) -> MockReq
         }
     }
 
-    let content_length = headers
-        .get("content-length")
-        .expect("Request is missing Content-Length")
-        .parse::<usize>()
-        .expect("Invalid Content-Length");
-    let mut body = vec![0; content_length];
-    reader
-        .read_exact(&mut body)
-        .expect("Failed to read request body");
+    let body = if let Some(length) = headers.get("content-length") {
+        let length = length.parse::<usize>().expect("invalid Content-Length");
+        let mut bytes = vec![0; length];
+        reader
+            .read_exact(&mut bytes)
+            .expect("failed to read request body");
+        serde_json::from_slice(&bytes).expect("request body was not valid JSON")
+    } else {
+        Value::Null
+    };
 
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
@@ -67,288 +72,450 @@ fn read_request(stream: TcpStream, status: &str, response_body: &str) -> MockReq
     reader
         .get_mut()
         .write_all(response.as_bytes())
-        .expect("Failed to write mock response");
+        .expect("failed to write mock response");
 
     MockRequest {
         request_line: request_line.trim().to_owned(),
         headers,
-        body: String::from_utf8(body).expect("Request body was not valid UTF-8"),
+        body,
     }
 }
 
+fn message(role: &str, content: Value) -> Message {
+    Message {
+        role: role.to_owned(),
+        content,
+    }
+}
+
+fn send(
+    url: &str,
+    key: &str,
+    model: &str,
+    messages: &[Message],
+    format: EndpointFormat,
+) -> Result<String, String> {
+    send_chat_request(url, key, model, messages, &format)
+}
+
 #[test]
-fn test_default_saved_data() {
+fn saved_data_defaults_are_stable() {
     let data = SavedData::default();
     assert_eq!(data.api_url, "https://api.openai.com/v1/chat/completions");
     assert_eq!(data.model, "gpt-4o-mini");
-    assert!(data.api_key.is_empty());
+    assert_eq!(data.endpoint_format, EndpointFormat::Auto);
+    assert_eq!(data.api_key, "");
     assert_eq!(data.system_prompt, DEFAULT_SYSTEM_PROMPT);
     assert_eq!(data.messages.len(), 1);
     assert_eq!(data.messages[0].role, "system");
+    assert_eq!(data.messages[0].content, json!(DEFAULT_SYSTEM_PROMPT));
 }
 
 #[test]
-fn test_message_serialization() {
-    let msg = Message {
-        role: "user".to_owned(),
-        content: json!("Hello Custard!"),
-    };
-
-    let json_str = serde_json::to_string(&msg).expect("Failed to serialize message");
-    let value: serde_json::Value =
-        serde_json::from_str(&json_str).expect("Failed to parse serialized message");
-    assert_eq!(value["role"], "user");
-    assert_eq!(value["content"], "Hello Custard!");
-
-    let deserialized: Message = serde_json::from_str(&json_str).expect("Failed to deserialize message");
-    assert_eq!(deserialized.role, "user");
-    assert_eq!(deserialized.content, json!("Hello Custard!"));
-}
-
-#[test]
-fn test_chat_request_payload() {
-    let messages = vec![
-        Message {
-            role: "system".to_owned(),
-            content: json!("You are a test assistant."),
-        },
-        Message {
-            role: "user".to_owned(),
-            content: json!("Ping"),
-        },
+fn endpoint_format_indices_round_trip_and_serde() {
+    let formats = [
+        EndpointFormat::Auto,
+        EndpointFormat::OpenAIChat,
+        EndpointFormat::OpenAIResponses,
+        EndpointFormat::Anthropic,
+        EndpointFormat::Gemini,
+        EndpointFormat::OllamaNative,
     ];
 
-    let req = ChatRequest {
-        model: "gpt-4o-mini".to_owned(),
-        messages,
-    };
-
-    let json_str = serde_json::to_string(&req).expect("Failed to serialize ChatRequest");
-    let value: serde_json::Value =
-        serde_json::from_str(&json_str).expect("Failed to parse serialized ChatRequest");
-    assert_eq!(value["model"], "gpt-4o-mini");
-    assert_eq!(value["messages"][1]["content"], "Ping");
-}
-
-#[test]
-fn test_chat_response_deserialization() {
-    let json_data = r#"{
-        "choices": [
-            {
-                "message": {
-                    "content": "Pong from AI"
-                }
-            }
-        ]
-    }"#;
-
-    let res: UnifiedChatResponse = serde_json::from_str(json_data).expect("Failed to parse UnifiedChatResponse");
-    match res {
-        UnifiedChatResponse::V1(v1) => {
-            assert_eq!(v1.choices.len(), 1);
-            assert_eq!(v1.choices[0].message.content, json!("Pong from AI"));
-        }
-        UnifiedChatResponse::V2(_) => {
-            panic!("Expected V1 response");
-        }
+    for format in formats {
+        let index = format.to_index();
+        assert_eq!(EndpointFormat::from_index(index), format);
+        let serialized = serde_json::to_string(&format).unwrap();
+        let deserialized: EndpointFormat = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized, format);
     }
+    assert_eq!(EndpointFormat::from_index(-1), EndpointFormat::Auto);
+    assert_eq!(EndpointFormat::from_index(999), EndpointFormat::Auto);
 }
 
 #[test]
-fn test_storage_path_resolution() {
-    if let Some(path) = storage_path() {
-        let path_str = path.to_string_lossy();
-        assert!(path_str.contains("custard"));
-        assert!(path_str.ends_with("data.json"));
-    } else {
-        panic!("Storage path could not be resolved on this system");
-    }
-}
+fn message_supports_text_and_multimodal_content_round_trips() {
+    let text = message("user", json!("Hello Custard"));
+    let encoded = serde_json::to_string(&text).unwrap();
+    let decoded: Message = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.role, "user");
+    assert_eq!(decoded.content, json!("Hello Custard"));
 
-#[test]
-fn test_saved_data_json_roundtrip() {
-    let original = SavedData {
-        api_url: "http://localhost:11434/v1/chat/completions".to_owned(),
-        api_key: "ollama-dummy-key".to_owned(),
-        model: "llama3".to_owned(),
-        system_prompt: "System instructions".to_owned(),
-        messages: vec![
-            Message {
-                role: "system".to_owned(),
-                content: json!("System instructions"),
-            },
-            Message {
-                role: "user".to_owned(),
-                content: json!("Hello!"),
-            },
-        ],
-    };
-
-    let json_str = serde_json::to_string_pretty(&original).expect("Failed to serialize SavedData");
-    let loaded: SavedData = serde_json::from_str(&json_str).expect("Failed to deserialize SavedData");
-
-    assert_eq!(loaded.api_url, original.api_url);
-    assert_eq!(loaded.api_key, original.api_key);
-    assert_eq!(loaded.model, original.model);
-    assert_eq!(loaded.system_prompt, original.system_prompt);
-    assert_eq!(loaded.messages.len(), 2);
-    assert_eq!(loaded.messages[1].content, json!("Hello!"));
-}
-
-#[test]
-fn test_send_chat_request_posts_payload_and_returns_reply() {
-    let response = r#"{"choices":[{"message":{"content":"Pong"}}]}"#;
-    let (url, server) = mock_server("200 OK", response);
-    let messages = vec![Message {
-        role: "user".to_owned(),
-        content: json!("Ping"),
-    }];
-
-    let reply = send_chat_request(
-        &format!("{url}/chat/completions"),
-        "test-key",
-        "test-model",
-        &messages,
-    )
-    .expect("API request should succeed");
-    assert_eq!(reply, "Pong");
-
-    let request = server.join().expect("Mock server failed");
-    assert_eq!(request.request_line, "POST /chat/completions HTTP/1.1");
-    assert_eq!(
-        request.headers.get("authorization").map(String::as_str),
-        Some("Bearer test-key")
-    );
-
-    let body: serde_json::Value =
-        serde_json::from_str(&request.body).expect("Failed to parse request JSON");
-    assert_eq!(body["model"], "test-model");
-    assert_eq!(body["messages"][0]["role"], "user");
-    assert_eq!(body["messages"][0]["content"], "Ping");
-}
-
-#[test]
-fn test_send_chat_request_reports_empty_choices() {
-    let (url, server) = mock_server("200 OK", r#"{"choices":[]}"#);
-
-    let error = send_chat_request(&url, "", "test-model", &[])
-        .expect_err("An empty choices list should be rejected");
-
-    assert_eq!(error, "No response choices returned from v1 API.");
-    server.join().expect("Mock server failed");
-}
-
-#[test]
-fn test_send_chat_request_reports_http_errors() {
-    let (url, server) = mock_server("500 Internal Server Error", r#"{"error":"unavailable"}"#);
-
-    let error = send_chat_request(&url, "", "test-model", &[])
-        .expect_err("A non-success HTTP response should be rejected");
-
-    assert!(error.starts_with("API request failed:"));
-    server.join().expect("Mock server failed");
-}
-
-#[test]
-fn test_send_chat_request_accepts_v2_output() {
-    let (url, server) = mock_server("200 OK", r#"{"output":"V2 response"}"#);
-
-    let reply = send_chat_request(&url, "", "test-model", &[])
-        .expect("A v2 output response should succeed");
-
-    assert_eq!(reply, "V2 response");
-    server.join().expect("Mock server failed");
-}
-
-#[test]
-fn test_send_chat_request_accepts_v2_content() {
-    let (url, server) = mock_server("200 OK", r#"{"content":"V2 content"}"#);
-
-    let reply = send_chat_request(&url, "", "test-model", &[])
-        .expect("A v2 content response should succeed");
-
-    assert_eq!(reply, "V2 content");
-    server.join().expect("Mock server failed");
-}
-
-#[test]
-fn test_send_chat_request_rejects_empty_v1_response() {
-    let (url, server) = mock_server(
-        "200 OK",
-        r#"{"choices":[{"message":{"content":"   "}}]}"#,
-    );
-
-    let error = send_chat_request(&url, "", "test-model", &[])
-        .expect_err("Whitespace-only v1 content should be rejected");
-
-    assert_eq!(error, "Received an empty response from the v1 model.");
-    server.join().expect("Mock server failed");
-}
-
-#[test]
-fn test_send_chat_request_rejects_empty_v2_response() {
-    let (url, server) = mock_server("200 OK", r#"{"output":"  "}"#);
-
-    let error = send_chat_request(&url, "", "test-model", &[])
-        .expect_err("Whitespace-only v2 content should be rejected");
-
-    assert_eq!(error, "Received an empty response from the v2 model.");
-    server.join().expect("Mock server failed");
-}
-
-#[test]
-fn test_send_chat_request_reports_malformed_json() {
-    let (url, server) = mock_server("200 OK", r#"not-json"#);
-
-    let error = send_chat_request(&url, "", "test-model", &[])
-        .expect_err("Malformed JSON should be rejected");
-
-    assert!(error.starts_with("API request failed:"));
-    server.join().expect("Mock server failed");
-}
-
-#[test]
-fn test_message_supports_multimodal_array_content() {
-    let message = Message {
-        role: "user".to_owned(),
-        content: json!([
+    let multimodal = message(
+        "user",
+        json!([
             {"type": "text", "text": "Describe this image"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}
         ]),
-    };
-
-    let serialized = serde_json::to_string(&message).expect("Failed to serialize multimodal message");
-    let loaded: Message = serde_json::from_str(&serialized)
-        .expect("Failed to deserialize multimodal message");
-
-    assert_eq!(loaded.role, "user");
-    assert!(loaded.content.is_array());
-    assert_eq!(loaded.content[0]["text"], "Describe this image");
+    );
+    let encoded = serde_json::to_string(&multimodal).unwrap();
+    let decoded: Message = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.content[0]["text"], "Describe this image");
+    assert_eq!(
+        decoded.content[1]["image_url"]["url"],
+        "data:image/png;base64,abc"
+    );
 }
 
 #[test]
-fn test_saved_data_defaults_missing_system_prompt() {
-    let json_data = r#"{
+fn saved_data_round_trips_with_all_fields() {
+    let original = SavedData {
+        api_url: "https://example.test/v1/chat/completions".to_owned(),
+        api_key: "secret".to_owned(),
+        model: "custom-model".to_owned(),
+        endpoint_format: EndpointFormat::OpenAIChat,
+        system_prompt: "Be precise".to_owned(),
+        messages: vec![
+            message("system", json!("Be precise")),
+            message("user", json!("Hi")),
+        ],
+    };
+
+    let encoded = serde_json::to_string_pretty(&original).unwrap();
+    let decoded: SavedData = serde_json::from_str(&encoded).unwrap();
+
+    assert_eq!(decoded.api_url, original.api_url);
+    assert_eq!(decoded.api_key, original.api_key);
+    assert_eq!(decoded.model, original.model);
+    assert_eq!(decoded.endpoint_format, original.endpoint_format);
+    assert_eq!(decoded.system_prompt, original.system_prompt);
+    assert_eq!(decoded.messages.len(), 2);
+}
+
+#[test]
+fn saved_data_deserialization_defaults_missing_optional_fields() {
+    let loaded: SavedData = serde_json::from_str(
+        r#"{
         "api_url":"https://example.test/chat",
-        "api_key":"key",
+        "api_key":"",
         "model":"model",
         "messages":[]
-    }"#;
+    }"#,
+    )
+    .unwrap();
 
-    let loaded: SavedData = serde_json::from_str(json_data)
-        .expect("Missing system_prompt should use the serde default");
-
+    assert_eq!(loaded.endpoint_format, EndpointFormat::Auto);
     assert_eq!(loaded.system_prompt, DEFAULT_SYSTEM_PROMPT);
 }
 
 #[test]
-fn test_v2_chat_response_deserialization() {
-    let res: UnifiedChatResponse = serde_json::from_str(r#"{"output":"done"}"#)
-        .expect("Failed to parse v2 ChatResponse");
+fn storage_path_resolves_under_custard_directory() {
+    let path = storage_path().expect("storage path should resolve");
+    assert!(path.ends_with("custard/data.json"));
+    assert_eq!(path.file_name().unwrap(), "data.json");
+}
 
-    let UnifiedChatResponse::V2(res) = res else {
-        panic!("Expected v2 response");
+#[test]
+fn disk_storage_saves_loads_and_lists_saved_chats() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let temp = std::env::temp_dir().join(format!("custard-tests-{}", std::process::id()));
+    let old_xdg = std::env::var_os("XDG_CONFIG_HOME");
+    std::env::set_var("XDG_CONFIG_HOME", &temp);
+
+    let data = SavedData {
+        model: "isolated-model".to_owned(),
+        ..SavedData::default()
     };
-    assert_eq!(res.output.as_deref(), Some("done"));
-    assert_eq!(res.content, None);
+    save_to_disk(&data);
+    assert_eq!(load_from_disk().model, "isolated-model");
+
+    let chats = vec![message("user", json!("saved message"))];
+    save_chat_to_disk("integration.json", &chats);
+    assert_eq!(load_chat_from_disk("integration.json").unwrap().len(), 1);
+    assert!(list_saved_chats()
+        .iter()
+        .any(|name| name == "integration.json"));
+
+    if let Some(old) = old_xdg {
+        std::env::set_var("XDG_CONFIG_HOME", old);
+    } else {
+        std::env::remove_var("XDG_CONFIG_HOME");
+    }
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn openai_chat_posts_combined_system_and_bearer_auth() {
+    let (url, server) = mock_server("200 OK", r#"{"choices":[{"message":{"content":"Pong"}}]}"#);
+    let messages = vec![
+        message("system", json!("First instruction")),
+        message("system", json!("⚠️ warning should be ignored")),
+        message("user", json!("Ping")),
+    ];
+
+    let reply = send(
+        &format!("{url}/chat/completions"),
+        " test-key ",
+        " test-model ",
+        &messages,
+        EndpointFormat::OpenAIChat,
+    )
+    .unwrap();
+    assert_eq!(reply, "Pong");
+
+    let request = server.join().unwrap();
+    assert_eq!(request.request_line, "POST /chat/completions HTTP/1.1");
+    assert_eq!(request.headers["authorization"], "Bearer test-key");
+    assert_eq!(request.body["model"], "test-model");
+    assert_eq!(request.body["messages"][0]["role"], "system");
+    assert_eq!(request.body["messages"][0]["content"], "First instruction");
+    assert_eq!(request.body["messages"][1]["role"], "user");
+}
+
+#[test]
+fn openai_responses_formats_input_and_instructions() {
+    let (url, server) = mock_server("200 OK", r#"{"output_text":"Response API reply"}"#);
+    let messages = vec![
+        message("system", json!("Follow directions")),
+        message("user", json!("Hello")),
+    ];
+
+    let reply = send(
+        &format!("{url}/v1/responses"),
+        "",
+        "gpt-test",
+        &messages,
+        EndpointFormat::OpenAIResponses,
+    )
+    .unwrap();
+    assert_eq!(reply, "Response API reply");
+
+    let request = server.join().unwrap();
+    assert_eq!(request.body["instructions"], "Follow directions");
+    assert_eq!(request.body["input"][0]["role"], "user");
+    assert_eq!(request.body["input"][0]["content"], "Hello");
+}
+
+#[test]
+fn anthropic_formats_messages_headers_and_multimodal_image() {
+    let (url, server) = mock_server(
+        "200 OK",
+        r#"{"content":[{"text":"Hello"},{"text":" from Claude"}]}"#,
+    );
+    let messages = vec![
+        message("system", json!("Be helpful")),
+        message(
+            "user",
+            json!([
+                {"type":"text","text":"Look"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}
+            ]),
+        ),
+    ];
+
+    let reply = send(
+        &format!("{url}/v1/messages"),
+        "anthropic-key",
+        "claude-test",
+        &messages,
+        EndpointFormat::Anthropic,
+    )
+    .unwrap();
+    assert_eq!(reply, "Hello\n from Claude");
+
+    let request = server.join().unwrap();
+    assert_eq!(request.headers["x-api-key"], "anthropic-key");
+    assert_eq!(request.headers["anthropic-version"], "2023-06-01");
+    assert_eq!(request.body["system"], "Be helpful");
+    assert_eq!(request.body["max_tokens"], 4096);
+    assert_eq!(
+        request.body["messages"][0]["content"][1]["source"]["media_type"],
+        "image/png"
+    );
+    assert_eq!(
+        request.body["messages"][0]["content"][1]["source"]["data"],
+        "AAAA"
+    );
+}
+
+#[test]
+fn gemini_expands_model_url_and_formats_system_and_messages() {
+    let (url, server) = mock_server(
+        "200 OK",
+        r#"{"candidates":[{"content":{"parts":[{"text":"Gemini"},{"text":" reply"}]}}]}"#,
+    );
+    let messages = vec![
+        message("system", json!("System note")),
+        message("assistant", json!("Prior answer")),
+        message("user", json!("Question")),
+    ];
+
+    let reply = send(
+        &url,
+        "gemini-key",
+        "gemini-test",
+        &messages,
+        EndpointFormat::Gemini,
+    )
+    .unwrap();
+    assert_eq!(reply, "Gemini\n reply");
+
+    let request = server.join().unwrap();
+    assert_eq!(
+        request.request_line,
+        "POST /v1beta/models/gemini-test:generateContent HTTP/1.1"
+    );
+    assert_eq!(request.headers["x-goog-api-key"], "gemini-key");
+    assert_eq!(
+        request.body["systemInstruction"]["parts"][0]["text"],
+        "System note"
+    );
+    assert_eq!(request.body["contents"][0]["role"], "model");
+    assert_eq!(request.body["contents"][1]["role"], "user");
+}
+
+#[test]
+fn ollama_chat_formats_native_payload_and_reply() {
+    let (url, server) = mock_server("200 OK", r#"{"message":{"content":"Ollama chat reply"}}"#);
+    let messages = vec![
+        message("system", json!("Be concise")),
+        message("user", json!("Hello")),
+    ];
+
+    let reply = send(
+        &format!("{url}/api/chat"),
+        "",
+        "llama3",
+        &messages,
+        EndpointFormat::OllamaNative,
+    )
+    .unwrap();
+    assert_eq!(reply, "Ollama chat reply");
+
+    let request = server.join().unwrap();
+    assert_eq!(request.request_line, "POST /api/chat HTTP/1.1");
+    assert_eq!(request.body["stream"], false);
+    assert_eq!(request.body["messages"][0]["role"], "system");
+    assert_eq!(request.body["messages"][1]["content"], "Hello");
+}
+
+#[test]
+fn ollama_generate_formats_prompt_and_system() {
+    let (url, server) = mock_server("200 OK", r#"{"response":"Ollama generate reply"}"#);
+    let messages = vec![
+        message("system", json!("Use one word")),
+        message("user", json!("Ping")),
+    ];
+
+    let reply = send(
+        &format!("{url}/api/generate"),
+        "",
+        "llama3",
+        &messages,
+        EndpointFormat::OllamaNative,
+    )
+    .unwrap();
+    assert_eq!(reply, "Ollama generate reply");
+
+    let request = server.join().unwrap();
+    assert_eq!(request.body["system"], "Use one word");
+    assert_eq!(request.body["prompt"], "user: Ping");
+    assert_eq!(request.body["stream"], false);
+}
+
+#[test]
+fn auto_detection_uses_url_for_supported_apis() {
+    let cases = [
+        ("/v1/messages", r#"{"content":[{"text":"ok"}]}"#),
+        (
+            "/v1beta/models/a:generateContent",
+            r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#,
+        ),
+        ("/v1/responses", r#"{"output_text":"ok"}"#),
+        ("/api/chat", r#"{"message":{"content":"ok"}}"#),
+        (
+            "/v1/chat/completions",
+            r#"{"choices":[{"message":{"content":"ok"}}]}"#,
+        ),
+    ];
+
+    for (path, response) in cases {
+        let (mock_url, server) = mock_server("200 OK", response);
+        let mock_url = mock_url + path;
+        let reply = send(&mock_url, "", "model", &[], EndpointFormat::Auto);
+        assert_eq!(reply.unwrap(), "ok", "auto format failed for {path}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn universal_extractor_handles_all_supported_response_shapes() {
+    let cases = [
+        (r#"{"choices":[{"text":"choice text"}]}"#, "choice text"),
+        (
+            r#"{"output":[{"content":[{"text":"one"},{"text":"two"}]}]}"#,
+            "one\ntwo",
+        ),
+        (r#"{"content":[{"text":"anthropic"}]}"#, "anthropic"),
+        (
+            r#"{"candidates":[{"content":{"parts":[{"text":"gemini"}]}}]}"#,
+            "gemini",
+        ),
+        (r#"{"message":{"content":"ollama"}}"#, "ollama"),
+        (r#"{"response":"ollama response"}"#, "ollama response"),
+        (r#"{"reply":"generic reply"}"#, "generic reply"),
+        (r#"{"result":"generic result"}"#, "generic result"),
+    ];
+
+    for (response, expected) in cases {
+        let (url, server) = mock_server("200 OK", response);
+        let reply = send(&url, "", "model", &[], EndpointFormat::OpenAIChat).unwrap();
+        assert_eq!(reply, expected);
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn rejects_empty_url_before_networking() {
+    let error = send("  ", "", "model", &[], EndpointFormat::OpenAIChat).unwrap_err();
+    assert_eq!(error, "API Endpoint URL is empty.");
+}
+
+#[test]
+fn rejects_unrecognized_empty_and_whitespace_responses() {
+    let cases = [
+        (r#"{"choices":[]}"#, "unrecognized"),
+        (
+            r#"{"choices":[{"message":{"content":"  "}}]}"#,
+            "whitespace",
+        ),
+        (r#"{"unknown":true}"#, "unrecognized"),
+    ];
+    for (response, kind) in cases {
+        let (url, server) = mock_server("200 OK", response);
+        let error = send(&url, "", "model", &[], EndpointFormat::OpenAIChat).unwrap_err();
+        if kind == "whitespace" {
+            assert!(error.contains("Unrecognized response schema") || error.contains("empty"));
+        } else {
+            assert!(error.starts_with("Unrecognized response schema"));
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn reports_http_status_and_server_error_message() {
+    let (url, server) = mock_server(
+        "429 Too Many Requests",
+        r#"{"error":{"message":"rate limit"}}"#,
+    );
+    let error = send(&url, "", "model", &[], EndpointFormat::OpenAIChat).unwrap_err();
+    assert_eq!(error, "HTTP 429 — rate limit");
+    server.join().unwrap();
+}
+
+#[test]
+fn reports_plain_http_error_preview() {
+    let (url, server) = mock_server("503 Service Unavailable", "temporarily unavailable");
+    let error = send(&url, "", "model", &[], EndpointFormat::OpenAIChat).unwrap_err();
+    assert_eq!(error, "HTTP 503 — temporarily unavailable");
+    server.join().unwrap();
+}
+
+#[test]
+fn reports_malformed_json() {
+    let (url, server) = mock_server("200 OK", "not-json");
+    let error = send(&url, "", "model", &[], EndpointFormat::OpenAIChat).unwrap_err();
+    assert!(error.starts_with("Invalid JSON from server"));
+    server.join().unwrap();
 }

@@ -1,45 +1,50 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum EndpointFormat {
+    Auto,
+    OpenAIChat,      // /v1/chat/completions (OpenAI, OpenRouter, Groq, DeepSeek, LM Studio, vLLM)
+    OpenAIResponses, // /v1/responses (OpenAI Responses API)
+    Anthropic,       // /v1/messages (Claude)
+    Gemini,          // /v1beta/models/{model}:generateContent
+    OllamaNative,    // /api/chat or /api/generate
+}
+
+impl Default for EndpointFormat {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl EndpointFormat {
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::OpenAIChat,
+            2 => Self::OpenAIResponses,
+            3 => Self::Anthropic,
+            4 => Self::Gemini,
+            5 => Self::OllamaNative,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn to_index(&self) -> i32 {
+        match self {
+            Self::Auto => 0,
+            Self::OpenAIChat => 1,
+            Self::OpenAIResponses => 2,
+            Self::Anthropic => 3,
+            Self::Gemini => 4,
+            Self::OllamaNative => 5,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Message {
     pub role: String,
     pub content: Value, // Supports both String and multimodal arrays
-}
-
-#[derive(Serialize, Debug)]
-pub struct ChatRequest {
-    pub model: String,
-    pub messages: Vec<Message>,
-}
-
-// Unified v1 and v2 Response Models
-#[derive(Deserialize, Debug)]
-pub struct V1Message {
-    pub content: Value,
-}
-
-#[derive(Deserialize, Debug)]
-pub struct V1Choice {
-    pub message: V1Message,
-}
-
-#[derive(Deserialize, Debug)]
-pub struct V1ChatResponse {
-    pub choices: Vec<V1Choice>,
-}
-
-#[derive(Deserialize, Debug)]
-pub struct V2ChatResponse {
-    pub output: Option<String>,
-    pub content: Option<String>,
-}
-
-#[derive(Deserialize, Debug)]
-#[serde(untagged)]
-pub enum UnifiedChatResponse {
-    V1(V1ChatResponse),
-    V2(V2ChatResponse),
 }
 
 pub const DEFAULT_SYSTEM_PROMPT: &str =
@@ -54,6 +59,8 @@ pub struct SavedData {
     pub api_url: String,
     pub api_key: String,
     pub model: String,
+    #[serde(default)]
+    pub endpoint_format: EndpointFormat,
     #[serde(default = "default_system_prompt")]
     pub system_prompt: String,
     pub messages: Vec<Message>,
@@ -66,6 +73,7 @@ impl Default for SavedData {
             api_url: "https://api.openai.com/v1/chat/completions".to_owned(),
             api_key: String::new(),
             model: "gpt-4o-mini".to_owned(),
+            endpoint_format: EndpointFormat::Auto,
             system_prompt: prompt.clone(),
             messages: vec![Message {
                 role: "system".to_owned(),
