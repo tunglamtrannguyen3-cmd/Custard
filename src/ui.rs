@@ -1,5 +1,5 @@
 use crate::api::send_chat_request;
-use crate::models::{EndpointFormat, Message, SavedData}; // Add EndpointFormat here
+use crate::models::{EndpointFormat, Message, SavedData};
 use crate::storage::{
     load_chat_from_disk, load_from_disk, list_saved_chats, save_chat_to_disk, save_to_disk,
 };
@@ -9,7 +9,7 @@ use fltk::{
     dialog,
     enums::{Align, Color, Event, Font, Key},
     frame::Frame,
-    group::{Flex, FlexType, Group, Tabs},
+    group::{Flex, FlexType, Tabs}, // Removed Group
     input::{Input, SecretInput},
     menu::Choice as MenuChoice,
     prelude::*,
@@ -420,8 +420,7 @@ pub fn run_app() {
     root_flex.set_spacing(6);
 
     // 1. LEFT MENU BAR
-    let menu_bar = Flex::default().with_type(FlexType::Column);
-    let mut menu_bar = menu_bar;
+    let mut menu_bar = Flex::default().with_type(FlexType::Column);
     menu_bar.set_margin(6);
     menu_bar.set_spacing(6);
 
@@ -474,23 +473,21 @@ pub fn run_app() {
     let menu_spacer = Frame::default();
     menu_bar.resizable(&menu_spacer);
 
-    let clear_chat_btn = Button::default().with_label("🗑️ Clear Chat");
-    let mut clear_chat_btn = clear_chat_btn;
+    let mut clear_chat_btn = Button::default().with_label("🗑️ Clear Chat");
     menu_bar.fixed(&clear_chat_btn, 32);
     menu_bar.end();
     root_flex.fixed(&menu_bar, 210);
 
-    // 2. RIGHT WORKSPACE
+    // 2. RIGHT WORKSPACE (Tabs container)
     let tabs = Tabs::default();
 
-    // --- Tab 1: AI Client ---
-    let ai_client_group = Group::default().with_label("💬 AI Client");
-    let ai_client_flex = Flex::default().with_type(FlexType::Row);
-    let mut ai_client_flex = ai_client_flex;
+    // --- Tab 1: AI Client (Direct Flex Child) ---
+    let mut ai_client_flex = Flex::default()
+        .with_label("💬 AI Client")
+        .with_type(FlexType::Row);
     ai_client_flex.set_spacing(6);
 
-    let ai_config_panel = Flex::default().with_type(FlexType::Column);
-    let mut ai_config_panel = ai_config_panel;
+    let mut ai_config_panel = Flex::default().with_type(FlexType::Column);
     ai_config_panel.set_margin(6);
     ai_config_panel.set_spacing(4);
 
@@ -515,6 +512,13 @@ pub fn run_app() {
     model_input.set_value(&data.borrow().model);
     ai_config_panel.fixed(&model_input, 28);
 
+    let fmt_lbl = Frame::default().with_label("Endpoint Format:");
+    ai_config_panel.fixed(&fmt_lbl, 16);
+    let mut format_choice = MenuChoice::default();
+    format_choice.add_choice("Auto Detect|OpenAI Chat (/v1)|OpenAI Responses|Anthropic Messages|Gemini Content|Ollama Native|Cohere");
+    format_choice.set_value(data.borrow().endpoint_format.to_index());
+    ai_config_panel.fixed(&format_choice, 28);
+
     let sys_lbl = Frame::default().with_label("System Prompt:");
     ai_config_panel.fixed(&sys_lbl, 16);
     let mut sys_prompt_input = Input::default();
@@ -526,8 +530,7 @@ pub fn run_app() {
     ai_config_panel.end();
     ai_client_flex.fixed(&ai_config_panel, 260);
 
-    let chat_flex = Flex::default().with_type(FlexType::Column);
-    let mut chat_flex = chat_flex;
+    let mut chat_flex = Flex::default().with_type(FlexType::Column);
     chat_flex.set_spacing(6);
 
     let mut chat_display = TextDisplay::default();
@@ -540,14 +543,11 @@ pub fn run_app() {
 
     render_messages(&mut chat_display, &mut chat_buffer, &data.borrow().messages);
 
-    let input_row = Flex::default().with_type(FlexType::Row);
-    let mut input_row = input_row;
+    let mut input_row = Flex::default().with_type(FlexType::Row);
     input_row.set_spacing(6);
-    let msg_input = Input::default();
-    let mut msg_input = msg_input;
+    let mut msg_input = Input::default();
     input_row.resizable(&msg_input);
-    let send_btn = Button::default().with_label("Send ⏎");
-    let mut send_btn = send_btn;
+    let mut send_btn = Button::default().with_label("Send ⏎");
     input_row.fixed(&send_btn, 85);
     input_row.end();
     chat_flex.fixed(&input_row, 38);
@@ -555,36 +555,20 @@ pub fn run_app() {
     chat_flex.end();
     ai_client_flex.resizable(&chat_flex);
     ai_client_flex.end();
-    ai_client_group.resizable(&ai_client_flex);
-    ai_client_group.end();
 
-    let fmt_lbl = Frame::default().with_label("Endpoint Format:");
-    ai_config_panel.fixed(&fmt_lbl, 16);
-    let mut format_choice = MenuChoice::default();
-    format_choice.add_choice("Auto Detect|OpenAI Chat (/v1)|OpenAI Responses|Anthropic Messages|Gemini Content|Ollama Native|Cohere");
-    
-    // Using to_index() here actively resolves the dead_code warning:
-    format_choice.set_value(data.borrow().endpoint_format.to_index());
-    
-    ai_config_panel.fixed(&format_choice, 28);
-    // --- Tab 2: IDE & Terminal ---
-    let ide_term_group = Group::default().with_label("💻 IDE & Terminal");
-    let ide_term_column = Flex::default().with_type(FlexType::Column);
-    let mut ide_term_column = ide_term_column;
+    // --- Tab 2: IDE & Terminal (Direct Flex Child) ---
+    let mut ide_term_column = Flex::default()
+        .with_label("💻 IDE & Terminal")
+        .with_type(FlexType::Column);
     ide_term_column.set_margin(4);
     ide_term_column.set_spacing(6);
 
-    let ide_toolbar = Flex::default().with_type(FlexType::Row);
-    let mut ide_toolbar = ide_toolbar;
+    let mut ide_toolbar = Flex::default().with_type(FlexType::Row);
     ide_toolbar.set_spacing(6);
-    let open_btn = Button::default().with_label("📂 Open");
-    let mut open_btn = open_btn;
-    let save_btn = Button::default().with_label("💾 Save");
-    let mut save_btn = save_btn;
-    let run_code_btn = Button::default().with_label("▶️ Run & Test");
-    let mut run_code_btn = run_code_btn;
+    let mut open_btn = Button::default().with_label("📂 Open");
+    let mut save_btn = Button::default().with_label("💾 Save");
+    let mut run_code_btn = Button::default().with_label("▶️ Run & Test");
     let file_status_label = Frame::default().with_label("No file open");
-    let file_status_label = file_status_label;
     ide_toolbar.fixed(&open_btn, 80);
     ide_toolbar.fixed(&save_btn, 70);
     ide_toolbar.fixed(&run_code_btn, 105);
@@ -608,24 +592,19 @@ pub fn run_app() {
     term_display.wrap_mode(WrapMode::AtBounds, 0);
     ide_term_column.fixed(&term_display, 160);
 
-    let term_input_row = Flex::default().with_type(FlexType::Row);
-    let mut term_input_row = term_input_row;
+    let mut term_input_row = Flex::default().with_type(FlexType::Row);
     term_input_row.set_spacing(6);
     let term_prompt_lbl = Frame::default().with_label("$");
     term_input_row.fixed(&term_prompt_lbl, 20);
-    let term_input = Input::default();
-    let mut term_input = term_input;
+    let mut term_input = Input::default();
     term_input.set_text_font(Font::Courier);
     term_input_row.resizable(&term_input);
-    let term_run_btn = Button::default().with_label("Run Shell");
-    let mut term_run_btn = term_run_btn;
+    let mut term_run_btn = Button::default().with_label("Run Shell");
     term_input_row.fixed(&term_run_btn, 90);
     term_input_row.end();
     ide_term_column.fixed(&term_input_row, 36);
 
     ide_term_column.end();
-    ide_term_group.resizable(&ide_term_column);
-    ide_term_group.end();
 
     tabs.end();
     root_flex.resizable(&tabs);
@@ -634,21 +613,32 @@ pub fn run_app() {
     wind.make_resizable(true);
     wind.show();
 
-    // Mode Switcher Binding
+    
+    {// Mode Switcher Binding
     {
         let mut t_c = tabs.clone();
-        let cg_c = ai_client_group.clone();
-        let it_c = ide_term_group.clone();
+        let cg_c = ai_client_flex.clone();
+        let it_c = ide_term_column.clone();
         mode_menu.set_callback(move |m| match m.value() {
             0 => { let _ = t_c.set_value(&cg_c); }
             1 => { let _ = t_c.set_value(&it_c); }
             _ => {}
         });
     }
-
+    }
     let (sender, receiver) = app::channel::<AppEvent>();
 
-    // File Open / Save / Run handlers
+    // Endpoint Format selection callback using `from_index`
+    {
+        let data_c = data.clone();
+        format_choice.set_callback(move |c| {
+            let mut d = data_c.borrow_mut();
+            d.endpoint_format = EndpointFormat::from_index(c.value());
+            save_to_disk(&d);
+        });
+    }
+
+    // --- File Open Handler ---
     {
         let mut buf = code_buffer.clone();
         let path_ref = current_file_path.clone();
@@ -659,11 +649,14 @@ pub fn run_app() {
                     buf.set_text(&content);
                     *path_ref.borrow_mut() = Some(path.clone());
                     status.set_label(&format!("Editing: {}", path));
+                } else {
+                    dialog::message_default("Failed to read file.");
                 }
             }
         });
     }
 
+    // --- File Save Handler ---
     {
         let buf = code_buffer.clone();
         let path_ref = current_file_path.clone();
@@ -680,12 +673,16 @@ pub fn run_app() {
                     None => return,
                 }
             };
+
             if fs::write(&path, buf.text()).is_ok() {
                 status.set_label(&format!("Saved: {}", path));
+            } else {
+                dialog::message_default("Failed to save file.");
             }
         });
     }
 
+    // --- Run & Test Handler ---
     {
         let buf = code_buffer.clone();
         let path_ref = current_file_path.clone();
@@ -713,22 +710,19 @@ pub fn run_app() {
 
     // Terminal runner
     {
-        let run_term_cmd = {
-            let mut t_in = term_input.clone();
-            let mut t_buf = term_buffer.clone();
-            let s = sender;
-            move || {
-                let cmd = t_in.value().trim().to_string();
-                if cmd.is_empty() {
-                    return;
-                }
-                t_in.set_value("");
-                t_buf.append(&format!("$ {}\n", cmd));
-                spawn_shell_command(cmd, s);
+        let t_in = term_input.clone();
+        let mut t_buf = term_buffer.clone();
+        let s = sender;
+        term_run_btn.set_callback(move |_| {
+            let cmd = t_in.value().trim().to_string();
+            if cmd.is_empty() {
+                return;
             }
-        };
-        let mut run_btn_fn = run_term_cmd.clone();
-        term_run_btn.set_callback(move |_| run_btn_fn());
+            let mut mut_t_in = t_in.clone();
+            mut_t_in.set_value("");
+            t_buf.append(&format!("$ {}\n", cmd));
+            spawn_shell_command(cmd, s);
+        });
     }
 
     // Chat clear
@@ -750,7 +744,7 @@ pub fn run_app() {
         });
     }
 
-    // Chat history dropdown selector callback (Borrow conflict resolved)
+    // Chat history dropdown selector callback
     {
         let data_c = data.clone();
         let mut disp = chat_display.clone();
@@ -801,15 +795,6 @@ pub fn run_app() {
         });
     }
 
-    // Endpoint Format Dropdown callback utilizing `from_index`
-    {
-        let data_c = data.clone();
-        format_choice.set_callback(move |c| {
-            let mut d = data_c.borrow_mut();
-            d.endpoint_format = EndpointFormat::from_index(c.value());
-            save_to_disk(&d);
-        });
-    }
     // Send chat message
     let trigger_send = {
         let data_c = data.clone();
@@ -822,7 +807,6 @@ pub fn run_app() {
         let mut buf = chat_buffer.clone();
         let chat_file_c = current_chat_file.clone();
         let s = sender;
-
         move || {
             let text = msg_in.value().trim().to_string();
             if text.is_empty() {
@@ -839,7 +823,7 @@ pub fn run_app() {
                 sync_system_prompt(&mut d.messages, &new_sys);
             }
 
-            let (url, key, model, history) = {
+            let (url, key, model, history, format) = {
                 let mut d = data_c.borrow_mut();
                 d.messages.push(Message {
                     role: "user".to_owned(),
@@ -852,13 +836,14 @@ pub fn run_app() {
                     d.api_key.clone(),
                     d.model.clone(),
                     d.messages.clone(),
+                    d.endpoint_format.clone(),
                 )
             };
 
             msg_in.set_value("");
 
             thread::spawn(move || {
-                let res = send_chat_request(&url, &key, &model, &history, &crate::models::EndpointFormat::Auto);
+                let res = send_chat_request(&url, &key, &model, &history, &format);
                 s.send(AppEvent::ChatResult(res));
             });
         }
