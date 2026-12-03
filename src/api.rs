@@ -8,9 +8,14 @@ fn detect_format(url: &str, configured: &EndpointFormat) -> EndpointFormat {
     let lower = url.to_lowercase();
     if lower.contains("anthropic.com") || lower.ends_with("/v1/messages") {
         EndpointFormat::Anthropic
-    } else if lower.contains("generativelanguage.googleapis.com") || lower.contains(":generatecontent") {
+    } else if lower.contains("generativelanguage.googleapis.com")
+        || lower.contains(":generatecontent")
+    {
         EndpointFormat::Gemini
-    } else if lower.contains("cohere.ai") || lower.ends_with("/v1/chat") || lower.ends_with("/v2/chat") {
+    } else if lower.contains("cohere.ai")
+        || lower.ends_with("/v1/chat")
+        || lower.ends_with("/v2/chat")
+    {
         EndpointFormat::Cohere
     } else if lower.ends_with("/v1/responses") || lower.contains("/responses") {
         EndpointFormat::OpenAIResponses
@@ -108,7 +113,10 @@ fn extract_universal_reply(json_val: &Value) -> Option<String> {
     }
 
     // 5. Ollama Native / Cohere / Generic Fallbacks
-    if let Some(t) = json_val.pointer("/message/content").and_then(|t| t.as_str()) {
+    if let Some(t) = json_val
+        .pointer("/message/content")
+        .and_then(|t| t.as_str())
+    {
         if !t.trim().is_empty() {
             return Some(t.to_string());
         }
@@ -203,9 +211,8 @@ pub fn send_chat_request(
                                     "image_url" => {
                                         let data_url = item.pointer("/image_url/url")?.as_str()?;
                                         let (meta, b64) = data_url.split_once(",")?;
-                                        let media_type = meta
-                                            .strip_prefix("data:")?
-                                            .strip_suffix(";base64")?;
+                                        let media_type =
+                                            meta.strip_prefix("data:")?.strip_suffix(";base64")?;
                                         Some(json!({
                                             "type": "image",
                                             "source": {
@@ -247,21 +254,26 @@ pub fn send_chat_request(
         }
 
         EndpointFormat::Gemini => {
-            let target_url = if !url.contains(":generateContent") && !url.contains(":streamGenerateContent") {
-                let base = url.trim_end_matches('/');
-                if base.contains("/models/") {
-                    format!("{}:generateContent", base)
+            let target_url =
+                if !url.contains(":generateContent") && !url.contains(":streamGenerateContent") {
+                    let base = url.trim_end_matches('/');
+                    if base.contains("/models/") {
+                        format!("{}:generateContent", base)
+                    } else {
+                        format!("{}/v1beta/models/{}:generateContent", base, model.trim())
+                    }
                 } else {
-                    format!("{}/v1beta/models/{}:generateContent", base, model.trim())
-                }
-            } else {
-                url.to_string()
-            };
+                    url.to_string()
+                };
 
             let contents: Vec<Value> = chat_turns
                 .iter()
                 .map(|m| {
-                    let role = if m.role == "assistant" { "model" } else { "user" };
+                    let role = if m.role == "assistant" {
+                        "model"
+                    } else {
+                        "user"
+                    };
                     let parts: Vec<Value> = match &m.content {
                         Value::String(s) => vec![json!({ "text": s })],
                         Value::Array(arr) => arr
@@ -271,7 +283,8 @@ pub fn send_chat_request(
                                 "image_url" => {
                                     let data_url = item.pointer("/image_url/url")?.as_str()?;
                                     let (meta, b64) = data_url.split_once(",")?;
-                                    let mime = meta.strip_prefix("data:")?.strip_suffix(";base64")?;
+                                    let mime =
+                                        meta.strip_prefix("data:")?.strip_suffix(";base64")?;
                                     Some(json!({
                                         "inline_data": {
                                             "mime_type": mime,
@@ -390,7 +403,11 @@ pub fn send_chat_request(
                 if i == chat_turns.len() - 1 && m.role == "user" {
                     message = txt;
                 } else {
-                    let cohere_role = if m.role == "assistant" { "CHATBOT" } else { "USER" };
+                    let cohere_role = if m.role == "assistant" {
+                        "CHATBOT"
+                    } else {
+                        "USER"
+                    };
                     chat_history.push(json!({
                         "role": cohere_role,
                         "message": txt
@@ -447,9 +464,14 @@ pub fn send_chat_request(
         return Err(format!("HTTP {} — {}", status.as_u16(), preview));
     }
 
-    let parsed: Value = serde_json::from_str(&raw_text)
-        .map_err(|e| format!("Invalid JSON from server ({}): {}", e, raw_text.chars().take(160).collect::<String>()))?;
-    
+    let parsed: Value = serde_json::from_str(&raw_text).map_err(|e| {
+        format!(
+            "Invalid JSON from server ({}): {}",
+            e,
+            raw_text.chars().take(160).collect::<String>()
+        )
+    })?;
+
     extract_universal_reply(&parsed).ok_or_else(|| {
         let preview: String = raw_text.chars().take(220).collect();
         format!("Unrecognized response schema: {}", preview)

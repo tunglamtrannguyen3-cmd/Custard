@@ -5,12 +5,12 @@ use serde_json::Value;
 pub enum EndpointFormat {
     #[default]
     Auto,
-    OpenAIChat,      // /v1/chat/completions (OpenAI, OpenRouter, Groq, DeepSeek, LM Studio, vLLM)
+    OpenAIChat, // /v1/chat/completions (OpenAI, OpenRouter, Groq, DeepSeek, LM Studio, vLLM)
     OpenAIResponses, // /v1/responses (OpenAI Responses API)
-    Anthropic,       // /v1/messages (Claude)
-    Gemini,          // /v1beta/models/{model}:generateContent
-    OllamaNative,    // /api/chat or /api/generate
-    Cohere,          // Cohere Chat API
+    Anthropic,  // /v1/messages (Claude)
+    Gemini,     // /v1beta/models/{model}:generateContent
+    OllamaNative, // /api/chat or /api/generate
+    Cohere,     // Cohere Chat API
 }
 
 impl EndpointFormat {

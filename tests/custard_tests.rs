@@ -1,6 +1,7 @@
-use custard::api::send_chat_request;
-use custard::models::{EndpointFormat, Message, SavedData, DEFAULT_SYSTEM_PROMPT};
-use custard::storage::{
+// Replace your old imports at the top of tests/custard_tests.rs with this:
+use custard::engine::{
+    send_chat_request, detect_format, extract_text_from_content, find_functions_in_code,
+    EndpointFormat, Message, SavedData, DEFAULT_SYSTEM_PROMPT,
     list_saved_chats, load_chat_from_disk, load_from_disk, save_chat_to_disk, save_to_disk,
     storage_path,
 };
@@ -518,4 +519,144 @@ fn reports_malformed_json() {
     let error = send(&url, "", "model", &[], EndpointFormat::OpenAIChat).unwrap_err();
     assert!(error.starts_with("Invalid JSON from server"));
     server.join().unwrap();
+}
+
+#[test]
+fn cohere_chat_formats_preamble_and_history() {
+    let (url, server) = mock_server("200 OK", r#"{"text":"Cohere reply"}"#);
+    let messages = vec![
+        message("system", json!("Preamble text")),
+        message("user", json!("First question")),
+        message("assistant", json!("Prior answer")),
+        message("user", json!("Latest question")),
+    ];
+
+    let reply = send(
+        &url,
+        "cohere-key",
+        "command-r",
+        &messages,
+        EndpointFormat::Cohere,
+    )
+    .unwrap();
+    assert_eq!(reply, "Cohere reply");
+
+    let request = server.join().unwrap();
+    assert_eq!(request.headers["authorization"], "Bearer cohere-key");
+    assert_eq!(request.body["preamble"], "Preamble text");
+    assert_eq!(request.body["message"], "Latest question");
+    assert_eq!(request.body["chat_history"].as_array().unwrap().len(), 2);
+    assert_eq!(request.body["chat_history"][0]["role"], "USER");
+    assert_eq!(request.body["chat_history"][1]["role"], "CHATBOT");
+}
+
+#[test]
+fn reports_network_connection_error() {
+    // Attempt to connect to a closed port on localhost where no server is listening
+    let error = send(
+        "http://127.0.0.1:1",
+        "",
+        "model",
+        &[message("user", json!("Hi"))],
+        EndpointFormat::OpenAIChat,
+    )
+    .unwrap_err();
+
+    assert!(error.starts_with("Network error"));
+}
+
+#[test]
+fn multiple_system_prompts_are_combined_correctly() {
+    let (url, server) = mock_server("200 OK", r#"{"choices":[{"message":{"content":"OK"}}]}"#);
+    let messages = vec![
+        message("system", json!("Rule one")),
+        message("system", json!("⚠️ warning text")),
+        message("system", json!("Rule two")),
+        message("user", json!("Execute")),
+    ];
+
+    let _ = send(&url, "", "model", &messages, EndpointFormat::OpenAIChat).unwrap();
+
+    let request = server.join().unwrap();
+    // Verify that warning system prompts are filtered out and valid ones are joined with double newlines
+    assert_eq!(request.body["messages"][0]["role"], "system");
+    assert_eq!(
+        request.body["messages"][0]["content"],
+        "Rule one\n\nRule two"
+    );
+    assert_eq!(request.body["messages"][1]["role"], "user");
+}
+
+#[test]
+fn test_extract_text_from_content_edge_cases() {
+    // Test with plain string
+    let val_str = json!("Simple text");
+    assert_eq!(extract_text_from_content(&val_str), "Simple text");
+
+    // Test with array of text blocks
+    let val_arr = json!([
+        {"type": "text", "text": "Block one"},
+        {"type": "text", "text": "Block two"}
+    ]);
+    assert_eq!(extract_text_from_content(&val_arr), "Block one\nBlock two");
+
+    // Test with invalid / missing types
+    let val_empty = json!([{"type": "image_url", "url": "test"}]);
+    assert_eq!(extract_text_from_content(&val_empty), "");
+}
+
+#[test]
+fn test_detect_format_edge_cases() {
+    // Custom endpoint formats via URL hints
+    assert_eq!(
+        detect_format("https://api.anthropic.com/v1/messages", &EndpointFormat::Auto),
+        EndpointFormat::Anthropic
+    );
+    assert_eq!(
+        detect_format("https://generativelanguage.googleapis.com/v1beta/models/gemini:generateContent", &EndpointFormat::Auto),
+        EndpointFormat::Gemini
+    );
+    assert_eq!(
+        detect_format("http://localhost:11434/api/chat", &EndpointFormat::Auto),
+        EndpointFormat::OllamaNative
+    );
+    assert_eq!(
+        detect_format("https://api.cohere.ai/v1/chat", &EndpointFormat::Auto),
+        EndpointFormat::Cohere
+    );
+    
+    // Explicit override takes precedence over auto-detection
+    assert_eq!(
+        detect_format("https://api.anthropic.com/v1/messages", &EndpointFormat::OpenAIChat),
+        EndpointFormat::OpenAIChat
+    );
+}
+
+#[test]
+fn test_find_functions_in_code_variants() {
+    let code_snippet = r#"
+        fn main() {
+            println!("hello");
+        }
+
+        pub fn calculate_sum(a: i32, b: i32) -> i32 {
+            a + b
+        }
+
+        def python_style_func():
+            pass
+    "#;
+
+    let symbols = find_functions_in_code(code_snippet);
+    assert!(symbols.contains(&"fn main() {".to_string()));
+    assert!(symbols.contains(&"pub fn calculate_sum(a: i32, b: i32) -> i32 {".to_string()));
+    assert!(symbols.contains(&"def python_style_func():".to_string()));
+}
+
+#[test]
+fn test_find_functions_empty_buffer() {
+    let empty_snippet = "let x = 42;\n// just a comment";
+    let symbols = find_functions_in_code(empty_snippet);
+    assert_eq!(symbols.len(), 1);
+    assert_eq!(symbols[0], "No functions detected in current buffer.");
 }
