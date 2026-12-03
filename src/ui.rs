@@ -1,4 +1,5 @@
 use crate::api::send_chat_request;
+use crate::color::palette_for;
 use crate::models::{EndpointFormat, Message, SavedData};
 use crate::storage::{
     load_chat_from_disk, load_from_disk, list_saved_chats, save_chat_to_disk, save_to_disk,
@@ -7,9 +8,9 @@ use fltk::{
     app,
     button::Button,
     dialog,
-    enums::{Align, Color, Event, Font, Key},
+    enums::{Align, Event, Font, Key},
     frame::Frame,
-    group::{Flex, FlexType, Tabs}, // Removed Group
+    group::{Flex, Tabs},
     input::{Input, SecretInput},
     menu::Choice as MenuChoice,
     prelude::*,
@@ -22,275 +23,6 @@ use std::fs;
 use std::process::Command;
 use std::rc::Rc;
 use std::thread;
-
-#[derive(Clone, Copy)]
-struct ThemePalette {
-    bg: Color,
-    secondary_bg: Color,
-    panel_bg: Color,
-    card_bg: Color,
-    elevated_surface: Color,
-    hover: Color,
-    active: Color,
-    selected: Color,
-    border: Color,
-    strong_border: Color,
-    primary_text: Color,
-    secondary_text: Color,
-    muted_text: Color,
-    disabled_text: Color,
-    primary_accent: Color,
-    focus_outline: Color,
-    primary_button: Color,
-    primary_button_text: Color,
-    secondary_button: Color,
-    secondary_button_text: Color,
-    chat_bg: Color,
-    user_message: Color,
-    ai_message: Color,
-    user_text: Color,
-    ai_text: Color,
-    ai_name: Color,
-    ai_accent: Color,
-    input_bg: Color,
-    input_border: Color,
-    input_text: Color,
-    placeholder: Color,
-    send_button: Color,
-    send_button_text: Color,
-    timestamp: Color,
-    code_block: Color,
-    code_block_text: Color,
-    chat_separator: Color,
-    editor_bg: Color,
-    sidebar: Color,
-    gutter: Color,
-    line_numbers: Color,
-    active_line_number: Color,
-    active_line: Color,
-    selection: Color,
-    cursor: Color,
-    indent_guide: Color,
-    bracket_match: Color,
-    search_match: Color,
-    search_text: Color,
-    whitespace_markers: Color,
-    editor_border: Color,
-    status_bar: Color,
-    status_text: Color,
-    minimap_bg: Color,
-    syn_keyword: Color,
-    syn_function: Color,
-    syn_type: Color,
-    syn_string: Color,
-    syn_number: Color,
-    syn_comment: Color,
-    syn_macro: Color,
-    syn_operator: Color,
-    syn_variable: Color,
-    syn_constant: Color,
-    syn_attribute: Color,
-    syn_parameter: Color,
-    syn_punctuation: Color,
-    syn_builtin: Color,
-    syn_error_token: Color,
-    diag_error: Color,
-    diag_warning: Color,
-    diag_info: Color,
-    diag_hint: Color,
-    diag_success: Color,
-    terminal_bg: Color,
-    terminal_normal_text: Color,
-    terminal_secondary_text: Color,
-    terminal_prompt: Color,
-    terminal_cursor: Color,
-    terminal_success: Color,
-    terminal_error: Color,
-    terminal_warning: Color,
-    terminal_info: Color,
-    terminal_selection: Color,
-}
-
-fn hex(code: u32) -> Color {
-    Color::from_u32(code)
-}
-
-fn palette_for(index: i32) -> ThemePalette {
-    match index {
-        0 => ThemePalette {
-            bg: hex(0xE8EEF0),
-            secondary_bg: hex(0xD1DFDF),
-            panel_bg: hex(0xF4F0E8),
-            card_bg: hex(0xF4F0E8),
-            elevated_surface: hex(0xFFFFFF),
-            hover: hex(0xDCE8E8),
-            active: hex(0xC6D9DF),
-            selected: hex(0xD2E2E7),
-            border: hex(0xB9CACA),
-            strong_border: hex(0x899FA6),
-            primary_text: hex(0x344653),
-            secondary_text: hex(0x596B72),
-            muted_text: hex(0x707F7C),
-            disabled_text: hex(0x788681),
-            primary_accent: hex(0x547E98),
-            focus_outline: hex(0x426D87),
-            primary_button: hex(0x91AFC4),
-            primary_button_text: hex(0x25343B),
-            secondary_button: hex(0xA8BDA5),
-            secondary_button_text: hex(0x304A39),
-            chat_bg: hex(0xE8EEF0),
-            user_message: hex(0xDCE8E8),
-            ai_message: hex(0xF4F0E8),
-            user_text: hex(0x344653),
-            ai_text: hex(0x344653),
-            ai_name: hex(0x426D80),
-            ai_accent: hex(0x547E98),
-            input_bg: hex(0xFFFFFF),
-            input_border: hex(0xB9CACA),
-            input_text: hex(0x344653),
-            placeholder: hex(0x707F7C),
-            send_button: hex(0x91AFC4),
-            send_button_text: hex(0x25343B),
-            timestamp: hex(0x596B72),
-            code_block: hex(0x25343B),
-            code_block_text: hex(0xE8EEF0),
-            chat_separator: hex(0xD1DFDF),
-            editor_bg: hex(0xF4F0E8),
-            sidebar: hex(0xE8EEF0),
-            gutter: hex(0xE8EEF0),
-            line_numbers: hex(0x596B72),
-            active_line_number: hex(0x344653),
-            active_line: hex(0xE6EBE5),
-            selection: hex(0xC6D9DF),
-            cursor: hex(0x426D87),
-            indent_guide: hex(0xB9CACA),
-            bracket_match: hex(0xC6D9DF),
-            search_match: hex(0xE8D9A9),
-            search_text: hex(0x344653),
-            whitespace_markers: hex(0x899FA6),
-            editor_border: hex(0xD1DFDF),
-            status_bar: hex(0xD1DFDF),
-            status_text: hex(0x344653),
-            minimap_bg: hex(0xE8EEF0),
-            syn_keyword: hex(0x65558F),
-            syn_function: hex(0x28677A),
-            syn_type: hex(0x426B4B),
-            syn_string: hex(0x98534F),
-            syn_number: hex(0x805D24),
-            syn_comment: hex(0x68766F),
-            syn_macro: hex(0x655B91),
-            syn_operator: hex(0x425B68),
-            syn_variable: hex(0x344653),
-            syn_constant: hex(0x805B36),
-            syn_attribute: hex(0x805F8B),
-            syn_parameter: hex(0x526A78),
-            syn_punctuation: hex(0x526573),
-            syn_builtin: hex(0x416B75),
-            syn_error_token: hex(0xA33F49),
-            diag_error: hex(0xB33E49),
-            diag_warning: hex(0x946317),
-            diag_info: hex(0x28677A),
-            diag_hint: hex(0x7254A1),
-            diag_success: hex(0x39744F),
-            terminal_bg: hex(0x25343B),
-            terminal_normal_text: hex(0xE8EEF0),
-            terminal_secondary_text: hex(0xB9CACA),
-            terminal_prompt: hex(0xA8BDA5),
-            terminal_cursor: hex(0xA9C4D2),
-            terminal_success: hex(0x91B89A),
-            terminal_error: hex(0xE58C91),
-            terminal_warning: hex(0xE0BE7E),
-            terminal_info: hex(0x91B5D9),
-            terminal_selection: hex(0x405761),
-        },
-        _ => ThemePalette {
-            bg: hex(0x202B32),
-            secondary_bg: hex(0x293840),
-            panel_bg: hex(0x303E46),
-            card_bg: hex(0x303E46),
-            elevated_surface: hex(0x384952),
-            hover: hex(0x364852),
-            active: hex(0x405761),
-            selected: hex(0x405A66),
-            border: hex(0x465963),
-            strong_border: hex(0x657984),
-            primary_text: hex(0xE8EEF0),
-            secondary_text: hex(0xB1C0C4),
-            muted_text: hex(0x91A2A2),
-            disabled_text: hex(0x849397),
-            primary_accent: hex(0x91BBD1),
-            focus_outline: hex(0xA9C9D9),
-            primary_button: hex(0x91BBD1),
-            primary_button_text: hex(0x202B32),
-            secondary_button: hex(0xA8C5A5),
-            secondary_button_text: hex(0x24352B),
-            chat_bg: hex(0x202B32),
-            user_message: hex(0x364852),
-            ai_message: hex(0x303E46),
-            user_text: hex(0xE8EEF0),
-            ai_text: hex(0xE8EEF0),
-            ai_name: hex(0xA9C9D9),
-            ai_accent: hex(0x91BBD1),
-            input_bg: hex(0x293840),
-            input_border: hex(0x526873),
-            input_text: hex(0xE8EEF0),
-            placeholder: hex(0x91A2A2),
-            send_button: hex(0x91BBD1),
-            send_button_text: hex(0x202B32),
-            timestamp: hex(0x91A2A2),
-            code_block: hex(0x192329),
-            code_block_text: hex(0xE8EEF0),
-            chat_separator: hex(0x465963),
-            editor_bg: hex(0x293840),
-            sidebar: hex(0x202B32),
-            gutter: hex(0x202B32),
-            line_numbers: hex(0x91A2A2),
-            active_line_number: hex(0xE8EEF0),
-            active_line: hex(0x303E46),
-            selection: hex(0x405A66),
-            cursor: hex(0xA9C9D9),
-            indent_guide: hex(0x465963),
-            bracket_match: hex(0x405A66),
-            search_match: hex(0x74633F),
-            search_text: hex(0xFFFFFF),
-            whitespace_markers: hex(0x657984),
-            editor_border: hex(0x465963),
-            status_bar: hex(0x293840),
-            status_text: hex(0xE8EEF0),
-            minimap_bg: hex(0x202B32),
-            syn_keyword: hex(0xC4B5EA),
-            syn_function: hex(0x91C9DC),
-            syn_type: hex(0xA8CDA6),
-            syn_string: hex(0xE5A49D),
-            syn_number: hex(0xE3C18A),
-            syn_comment: hex(0xA0AEAA),
-            syn_macro: hex(0xC5B7E8),
-            syn_operator: hex(0xB0C4CE),
-            syn_variable: hex(0xE8EEF0),
-            syn_constant: hex(0xD8B18C),
-            syn_attribute: hex(0xD2A8DB),
-            syn_parameter: hex(0xB1C5D1),
-            syn_punctuation: hex(0xB1C0C4),
-            syn_builtin: hex(0x8FC6C8),
-            syn_error_token: hex(0xF09A9F),
-            diag_error: hex(0xF09A9F),
-            diag_warning: hex(0xE6C17F),
-            diag_info: hex(0x91C9DC),
-            diag_hint: hex(0xC4B5EA),
-            diag_success: hex(0x91CDA4),
-            terminal_bg: hex(0x192329),
-            terminal_normal_text: hex(0xE8EEF0),
-            terminal_secondary_text: hex(0xB1C0C4),
-            terminal_prompt: hex(0xA8C5A5),
-            terminal_cursor: hex(0x91BBD1),
-            terminal_success: hex(0x91CDA4),
-            terminal_error: hex(0xF09A9F),
-            terminal_warning: hex(0xE6C17F),
-            terminal_info: hex(0x91C9DC),
-            terminal_selection: hex(0x405761),
-        },
-    }
-}
 
 #[derive(Clone)]
 enum AppEvent {
@@ -413,14 +145,12 @@ pub fn run_app() {
         .with_size(1280, 800)
         .with_label("Custard — Universal AI Client, IDE & Terminal");
 
-    let mut root_flex = Flex::default()
-        .with_size(1280, 800)
-        .with_type(FlexType::Row);
+    let mut root_flex = Flex::default_fill().row();
     root_flex.set_margin(6);
     root_flex.set_spacing(6);
 
-    // 1. LEFT MENU BAR
-    let mut menu_bar = Flex::default().with_type(FlexType::Column);
+    // 1. LEFT MENU BAR (Fixed 210px width)
+    let mut menu_bar = Flex::default().column();
     menu_bar.set_margin(6);
     menu_bar.set_spacing(6);
 
@@ -478,16 +208,16 @@ pub fn run_app() {
     menu_bar.end();
     root_flex.fixed(&menu_bar, 210);
 
-    // 2. RIGHT WORKSPACE (Tabs container)
+    // 2. RIGHT WORKSPACE (Tabs container taking remaining space)
     let tabs = Tabs::default();
 
-    // --- Tab 1: AI Client (Direct Flex Child) ---
+    // --- Tab 1: AI Client ---
     let mut ai_client_flex = Flex::default()
         .with_label("💬 AI Client")
         .with_type(FlexType::Row);
     ai_client_flex.set_spacing(6);
 
-    let mut ai_config_panel = Flex::default().with_type(FlexType::Column);
+    let mut ai_config_panel = Flex::default().column();
     ai_config_panel.set_margin(6);
     ai_config_panel.set_spacing(4);
 
@@ -530,7 +260,7 @@ pub fn run_app() {
     ai_config_panel.end();
     ai_client_flex.fixed(&ai_config_panel, 260);
 
-    let mut chat_flex = Flex::default().with_type(FlexType::Column);
+    let mut chat_flex = Flex::default().column();
     chat_flex.set_spacing(6);
 
     let mut chat_display = TextDisplay::default();
@@ -543,7 +273,7 @@ pub fn run_app() {
 
     render_messages(&mut chat_display, &mut chat_buffer, &data.borrow().messages);
 
-    let mut input_row = Flex::default().with_type(FlexType::Row);
+    let mut input_row = Flex::default().row();
     input_row.set_spacing(6);
     let mut msg_input = Input::default();
     input_row.resizable(&msg_input);
@@ -556,17 +286,17 @@ pub fn run_app() {
     ai_client_flex.resizable(&chat_flex);
     ai_client_flex.end();
 
-    // --- Tab 2: IDE & Terminal (Direct Flex Child) ---
+    // --- Tab 2: IDE & Terminal ---
     let mut ide_term_column = Flex::default()
         .with_label("💻 IDE & Terminal")
         .with_type(FlexType::Column);
     ide_term_column.set_margin(4);
     ide_term_column.set_spacing(6);
 
-    let mut ide_toolbar = Flex::default().with_type(FlexType::Row);
+    let mut ide_toolbar = Flex::default().row();
     ide_toolbar.set_spacing(6);
-    let mut open_btn = Button::default().with_label("📂 Open");
-    let mut save_btn = Button::default().with_label("💾 Save");
+    let open_btn = Button::default().with_label("📂 Open");
+    let save_btn = Button::default().with_label("💾 Save");
     let mut run_code_btn = Button::default().with_label("▶️ Run & Test");
     let file_status_label = Frame::default().with_label("No file open");
     ide_toolbar.fixed(&open_btn, 80);
@@ -592,7 +322,7 @@ pub fn run_app() {
     term_display.wrap_mode(WrapMode::AtBounds, 0);
     ide_term_column.fixed(&term_display, 160);
 
-    let mut term_input_row = Flex::default().with_type(FlexType::Row);
+    let mut term_input_row = Flex::default().row();
     term_input_row.set_spacing(6);
     let term_prompt_lbl = Frame::default().with_label("$");
     term_input_row.fixed(&term_prompt_lbl, 20);
@@ -613,22 +343,21 @@ pub fn run_app() {
     wind.make_resizable(true);
     wind.show();
 
-    
-    {// Mode Switcher Binding
+    // Mode Switcher Binding
     {
-        let mut t_c = tabs.clone();
-        let cg_c = ai_client_flex.clone();
-        let it_c = ide_term_column.clone();
+        let mut t_c = tabs;
+        let cg_c = ai_client_flex;
+        let it_c = ide_term_column;
         mode_menu.set_callback(move |m| match m.value() {
             0 => { let _ = t_c.set_value(&cg_c); }
             1 => { let _ = t_c.set_value(&it_c); }
             _ => {}
         });
     }
-    }
+
     let (sender, receiver) = app::channel::<AppEvent>();
 
-    // Endpoint Format selection callback using `from_index`
+    // Endpoint Format selection callback
     {
         let data_c = data.clone();
         format_choice.set_callback(move |c| {
@@ -744,7 +473,7 @@ pub fn run_app() {
         });
     }
 
-    // Chat history dropdown selector callback
+    // Chat history selector callback
     {
         let data_c = data.clone();
         let mut disp = chat_display.clone();
@@ -807,6 +536,7 @@ pub fn run_app() {
         let mut buf = chat_buffer.clone();
         let chat_file_c = current_chat_file.clone();
         let s = sender;
+
         move || {
             let text = msg_in.value().trim().to_string();
             if text.is_empty() {
