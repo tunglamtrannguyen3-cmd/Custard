@@ -1,9 +1,11 @@
+// src/main.rs
 pub mod api;
 pub mod colors;
+pub mod engine;
 pub mod models;
 pub mod storage;
 pub mod ui;
-pub mod engine;
+// src/main.rs
 fn main() {
-    ui::run_app();
+    custard::ui::run_app();
 }

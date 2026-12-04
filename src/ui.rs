@@ -1,8 +1,9 @@
-use crate::api::send_chat_request;
+// src/ui.rs
 use crate::colors::palette_for;
-use crate::models::{Message, SavedData};
-use crate::storage::{
-    list_saved_chats, load_chat_from_disk, load_from_disk, save_chat_to_disk, save_to_disk,
+use crate::engine::{
+    find_functions_in_code, list_saved_chats, load_chat_from_disk, load_from_disk, run_git_command,
+    save_chat_to_disk, save_to_disk, sync_system_prompt, AppEvent, EngineCommand, EngineHandle,
+    Message, SavedData,
 };
 use fltk::{
     app,
@@ -12,36 +13,33 @@ use fltk::{
     frame::Frame,
     group::{Flex, Tabs},
     input::{Input, SecretInput},
-    menu::Choice as MenuChoice,
+    menu::Choice,
     prelude::*,
     text::{TextBuffer, TextDisplay, TextEditor, WrapMode},
     window::Window,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::fs;
-use std::process::Command;
 use std::rc::Rc;
-use std::thread;
 
-#[derive(Clone)]
-enum AppEvent {
-    ChatResult(Result<String, String>),
-    TerminalOutput(String),
-}
+const MENU_WIDTH: i32 = 220;
+const SMALL_HEIGHT: i32 = 160;
 
-fn render_messages(display: &mut TextDisplay, buf: &mut TextBuffer, msgs: &[Message]) {
-    let mut text = String::new();
-    for msg in msgs {
-        let content_str = match &msg.content {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Array(arr) => arr
+fn render_chat(disp: &mut TextDisplay, buf: &mut TextBuffer, msgs: &[Message]) {
+    let mut out = String::new();
+    for m in msgs {
+        let txt = match &m.content {
+            Value::String(s) => s.clone(),
+            Value::Array(arr) => arr
                 .iter()
                 .filter_map(|item| {
-                    if item.get("type")?.as_str()? == "text" {
-                        Some(item.get("text")?.as_str()?.to_string())
-                    } else if item.get("type")?.as_str()? == "image_url" {
-                        Some("[Attached Image/File]".to_string())
+                    if item.get("type").and_then(|t| t.as_str()) == Some("text") {
+                        item.get("text")
+                            .and_then(|text| text.as_str())
+                            .map(str::to_owned)
+                    } else if item.get("type").and_then(|t| t.as_str()) == Some("image_url") {
+                        Some("[Attached Image/File]".to_owned())
                     } else {
                         None
                     }
@@ -50,136 +48,112 @@ fn render_messages(display: &mut TextDisplay, buf: &mut TextBuffer, msgs: &[Mess
                 .join("\n"),
             _ => String::new(),
         };
-
-        if msg.role == "system" && !content_str.starts_with("⚠️") {
+        if m.role == "system" && !txt.starts_with("⚠️") {
             continue;
         }
-
-        let prefix = match msg.role.as_str() {
-            "user" => "🧑 You\n",
-            "assistant" => "🍮 Custard\n",
-            _ => "",
+        let who = if m.role == "user" {
+            "🧑 You"
+        } else {
+            "🍮 Custard"
         };
-
-        text.push_str(&format!(
-            "{}{}\n────────────────────────────────────────\n\n",
-            prefix,
-            content_str.trim()
+        out.push_str(&format!(
+            "{}\n{}\n────────────────────\n\n",
+            who,
+            txt.trim()
         ));
     }
-    buf.set_text(&text);
-    let end_pos = buf.length();
-    display.set_insert_position(end_pos);
-    display.show_insert_position();
-}
-
-fn spawn_shell_command(cmd_str: String, sender: app::Sender<AppEvent>) {
-    thread::spawn(move || {
-        let output = if cfg!(target_os = "windows") {
-            Command::new("cmd").args(["/C", &cmd_str]).output()
-        } else {
-            Command::new("sh").args(["-c", &cmd_str]).output()
-        };
-
-        let result_text = match output {
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let mut combined = String::new();
-                if !stdout.is_empty() {
-                    combined.push_str(&stdout);
-                }
-                if !stderr.is_empty() {
-                    if !combined.is_empty() {
-                        combined.push('\n');
-                    }
-                    combined.push_str(&stderr);
-                }
-                if combined.trim().is_empty() {
-                    format!("$ {}\n[Exit code: {:?}]\n", cmd_str, out.status.code())
-                } else {
-                    format!("$ {}\n{}\n", cmd_str, combined.trim_end())
-                }
-            }
-            Err(e) => format!("$ {}\n[Execution Error: {}]\n", cmd_str, e),
-        };
-
-        sender.send(AppEvent::TerminalOutput(result_text));
-    });
+    buf.set_text(&out);
+    disp.set_insert_position(buf.length());
+    disp.show_insert_position();
 }
 
 pub fn run_app() {
-    let data: Rc<RefCell<SavedData>> = Rc::new(RefCell::new(load_from_disk()));
-    let current_file_path: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    let current_chat_file = Rc::new(RefCell::new("default_chat.json".to_string()));
+    let in_flight = Rc::new(RefCell::new(false));
+    let discard_next_chat_result = Rc::new(RefCell::new(false));
 
-    if let Some(loaded_msgs) = load_chat_from_disk("default_chat.json") {
-        data.borrow_mut().messages = loaded_msgs;
+    let data = Rc::new(RefCell::new(load_from_disk()));
+    let current_chat_file = Rc::new(RefCell::new("default_chat.json".to_owned()));
+    if let Some(messages) = load_chat_from_disk("default_chat.json") {
+        data.borrow_mut().messages = messages;
     } else {
         let prompt = data.borrow().system_prompt.clone();
-        data.borrow_mut().messages = vec![Message {
+        let messages = vec![Message {
             role: "system".to_owned(),
             content: json!(prompt),
         }];
-        save_chat_to_disk("default_chat.json", &data.borrow().messages);
+        data.borrow_mut().messages = messages.clone();
+        save_chat_to_disk("default_chat.json", &messages);
     }
+    let open_path: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let doc_version = Rc::new(RefCell::new(1u32));
 
     let app = app::App::default().with_scheme(app::Scheme::Gtk);
-    let mut wind = Window::default()
-        .with_size(1280, 800)
-        .with_label("Custard — Minimal AI Client & IDE");
+    let mut wind = Window::default().with_size(1200, 760).with_label("Custard");
 
-    let mut root_flex = Flex::default_fill().row();
-    root_flex.set_margin(6);
-    root_flex.set_spacing(6);
+    let mut root = Flex::default_fill().row();
+    root.set_margin(8);
+    root.set_spacing(8);
 
-    // --- SIDEBAR MENU (Fixed 210px) ---
-    let mut menu_bar = Flex::default().column();
-    menu_bar.set_margin(6);
-    menu_bar.set_spacing(6);
+    // =========================================================
+    // LEFT MENU (Same width & structure in both modes)
+    // =========================================================
+    let mut menu = Flex::default().column();
+    menu.set_margin(6);
+    menu.set_spacing(6);
 
-    let menu_title = Frame::default()
+    let title = Frame::default()
         .with_label("🍮 Custard")
         .with_align(Align::Center | Align::Inside);
-    menu_bar.fixed(&menu_title, 32);
+    menu.fixed(&title, 28);
 
-    let mode_label = Frame::default()
-        .with_label("Mode Switch:")
+    let mut switch = Choice::default();
+    switch.add_choice("💬 AI Chat|💻 IDE");
+    switch.set_value(0);
+    menu.fixed(&switch, 30);
+
+    // AI Menu: 4 Boxes (API Key, API URL, Models, System Prompt) + History
+    let mut ai_menu = Flex::default().column();
+    ai_menu.set_spacing(4);
+
+    let l1 = Frame::default()
+        .with_label("API Key:")
         .with_align(Align::Left | Align::Inside);
-    menu_bar.fixed(&mode_label, 18);
+    ai_menu.fixed(&l1, 16);
+    let mut key_in = SecretInput::default();
+    key_in.set_value(&data.borrow().api_key);
+    ai_menu.fixed(&key_in, 26);
 
-    let mut mode_menu = MenuChoice::default();
-    mode_menu.add_choice("💬 AI Chat|💻 IDE Workspace");
-    mode_menu.set_value(0);
-    menu_bar.fixed(&mode_menu, 32);
+    let l2 = Frame::default()
+        .with_label("API URL:")
+        .with_align(Align::Left | Align::Inside);
+    ai_menu.fixed(&l2, 16);
+    let mut url_in = Input::default();
+    url_in.set_value(&data.borrow().api_url);
+    ai_menu.fixed(&url_in, 26);
 
-    // AI Menu Controls Group
-    let mut ai_menu_group = Flex::default().column();
-    ai_menu_group.set_spacing(4);
+    let l3 = Frame::default()
+        .with_label("Models:")
+        .with_align(Align::Left | Align::Inside);
+    ai_menu.fixed(&l3, 16);
+    let mut model_in = Input::default();
+    model_in.set_value(&data.borrow().model);
+    ai_menu.fixed(&model_in, 26);
 
-    let url_lbl = Frame::default().with_label("API URL:");
-    ai_menu_group.fixed(&url_lbl, 16);
-    let mut url_input = Input::default();
-    url_input.set_value(&data.borrow().api_url);
-    ai_menu_group.fixed(&url_input, 28);
+    let l4 = Frame::default()
+        .with_label("System Prompt:")
+        .with_align(Align::Left | Align::Inside);
+    ai_menu.fixed(&l4, 16);
+    let mut sys_in = Input::default();
+    sys_in.set_value(&data.borrow().system_prompt);
+    ai_menu.fixed(&sys_in, 26);
 
-    let key_lbl = Frame::default().with_label("API Key:");
-    ai_menu_group.fixed(&key_lbl, 16);
-    let mut key_input = SecretInput::default();
-    key_input.set_value(&data.borrow().api_key);
-    ai_menu_group.fixed(&key_input, 28);
-
-    let model_lbl = Frame::default().with_label("Model:");
-    ai_menu_group.fixed(&model_lbl, 16);
-    let mut model_input = Input::default();
-    model_input.set_value(&data.borrow().model);
-    ai_menu_group.fixed(&model_input, 28);
-
-    let chat_hist_label = Frame::default().with_label("Chat Folders / History:");
-    ai_menu_group.fixed(&chat_hist_label, 16);
-    let mut chat_history_menu = MenuChoice::default();
-    let refresh_chat_list = |menu: &mut MenuChoice| {
-        let mut choices = vec!["➕ New Chat".to_string()];
+    let chat_hist_label = Frame::default()
+        .with_label("Chat History:")
+        .with_align(Align::Left | Align::Inside);
+    ai_menu.fixed(&chat_hist_label, 16);
+    let mut chat_history_menu = Choice::default();
+    let refresh_chat_list = |menu: &mut Choice| {
+        let mut choices = vec!["➕ New Chat".to_owned()];
         for name in list_saved_chats() {
             if !choices.contains(&name) {
                 choices.push(name);
@@ -190,409 +164,484 @@ pub fn run_app() {
         menu.set_value(0);
     };
     refresh_chat_list(&mut chat_history_menu);
-    ai_menu_group.fixed(&chat_history_menu, 28);
-    ai_menu_group.end();
+    ai_menu.fixed(&chat_history_menu, 28);
 
-    // IDE Menu Controls Group
-    let mut ide_menu_group = Flex::default().column();
-    ide_menu_group.set_spacing(4);
+    let mut clear_btn = Button::default().with_label("Clear Chat");
+    ai_menu.fixed(&clear_btn, 28);
+    ai_menu.end();
+    menu.fixed(&ai_menu, 270);
 
-    let mut lsp_btn = Button::default().with_label("⚙️ LSP Diagnostics");
-    ide_menu_group.fixed(&lsp_btn, 32);
-    let mut find_fn_btn = Button::default().with_label("🔍 Find Functions");
-    ide_menu_group.fixed(&find_fn_btn, 32);
-    let mut git_btn = Button::default().with_label("🐙 Git & GitHub");
-    ide_menu_group.fixed(&git_btn, 32);
-    let mut ai_ask_btn = Button::default().with_label("🤖 AI Asking Workspace");
-    ide_menu_group.fixed(&ai_ask_btn, 32);
-    ide_menu_group.end();
-    ide_menu_group.hide();
+    // IDE Menu: Compact Toolbox (Git, LSP, File, Music, Save, Functions, AI Chat)
+    let mut ide_menu = Flex::default().column();
+    ide_menu.set_spacing(6);
 
-    let theme_label = Frame::default().with_label("Theme:");
-    menu_bar.fixed(&theme_label, 18);
-    let mut theme_choice = MenuChoice::default();
+    let mut r1 = Flex::default().row();
+    r1.set_spacing(6);
+    let mut git_btn = Button::default().with_label("🐙 Git");
+    let mut lsp_btn = Button::default().with_label("⚙️ LSP");
+    r1.end();
+    ide_menu.fixed(&r1, 30);
+
+    let mut r2 = Flex::default().row();
+    r2.set_spacing(6);
+    let mut file_btn = Button::default().with_label("📂 File");
+    let mut music_btn = Button::default().with_label("🎵 Music");
+    r2.end();
+    ide_menu.fixed(&r2, 30);
+
+    let mut r3 = Flex::default().row();
+    r3.set_spacing(6);
+    let mut save_btn = Button::default().with_label("💾 Save");
+    let mut find_fn_btn = Button::default().with_label("🔍 Functions");
+    r3.end();
+    ide_menu.fixed(&r3, 30);
+
+    let mut ide_ai_btn = Button::default().with_label("🤖 Toggle AI Panel");
+    ide_menu.fixed(&ide_ai_btn, 30);
+
+    let mut status_lbl = Frame::default()
+        .with_label("Ready")
+        .with_align(Align::Left | Align::Inside | Align::Wrap);
+    ide_menu.resizable(&status_lbl);
+    ide_menu.end();
+    ide_menu.hide();
+    menu.fixed(&ide_menu, 270);
+
+    let spacer = Frame::default();
+    menu.resizable(&spacer);
+
+    let mut theme_choice = Choice::default();
     theme_choice.add_choice("Serenity Light|Serenity Dark");
     theme_choice.set_value(0);
-    menu_bar.fixed(&theme_choice, 32);
+    menu.fixed(&theme_choice, 28);
 
-    let menu_spacer = Frame::default();
-    menu_bar.resizable(&menu_spacer);
-    menu_bar.end();
-    root_flex.fixed(&menu_bar, 210);
+    menu.end();
+    root.fixed(&menu, MENU_WIDTH);
 
-    // --- MAIN WORKSPACE TABS ---
-    let tabs = Tabs::default();
+    // =========================================================
+    // RIGHT AREA (Same Big Screen + Same Small Screen sizes)
+    // =========================================================
+    let mut right = Flex::default().column();
+    right.set_spacing(8);
 
-    // --- Tab 1: AI Chat Zone ---
-    let mut ai_chat_flex = Flex::default().with_label("💬 AI Chat").column();
-    ai_chat_flex.set_margin(4);
-    ai_chat_flex.set_spacing(6);
+    // Top Big Screen (Identical size in both modes)
+    let mut big = Flex::default().row();
+    big.set_spacing(8);
 
-    let mut chat_display = TextDisplay::default();
-    let chat_buffer = TextBuffer::default();
-    chat_display.set_buffer(chat_buffer.clone());
-    chat_display.set_text_font(Font::Helvetica);
-    chat_display.set_text_size(14);
-    chat_display.wrap_mode(WrapMode::AtBounds, 0);
-    ai_chat_flex.resizable(&chat_display);
+    let mut chat_disp = TextDisplay::default();
+    let mut chat_buf = TextBuffer::default();
+    chat_disp.set_buffer(chat_buf.clone());
+    chat_disp.set_text_font(Font::Helvetica);
+    chat_disp.set_text_size(14);
+    chat_disp.wrap_mode(WrapMode::AtBounds, 0);
+    big.resizable(&chat_disp);
 
-    let mut chat_display_mut = chat_display.clone();
-    let mut chat_buffer_mut = chat_buffer.clone();
-    render_messages(
-        &mut chat_display_mut,
-        &mut chat_buffer_mut,
-        &data.borrow().messages,
-    );
+    // IDE Tabs (Editor, LSP, Functions, Git) — single clean owner for editor
+    let mut ide_tabs = Tabs::default();
 
-    let mut input_row = Flex::default().row();
-    input_row.set_spacing(6);
-    let mut share_file_btn = Button::default().with_label("📎");
-    input_row.fixed(&share_file_btn, 40);
-    let mut msg_input = Input::default();
-    input_row.resizable(&msg_input);
-    let mut send_btn = Button::default().with_label("Send ⏎");
-    input_row.fixed(&send_btn, 85);
-    input_row.end();
-    ai_chat_flex.fixed(&input_row, 38);
-    ai_chat_flex.end();
+    let editor_group = Flex::default().with_label("📝 Editor").column();
+    let mut editor = TextEditor::default();
+    let mut code_buf = TextBuffer::default();
+    editor.set_buffer(code_buf.clone());
+    editor.set_text_font(Font::Courier);
+    editor.set_text_size(14);
+    editor_group.resizable(&editor);
+    editor_group.end();
 
-    // --- Tab 2: IDE & Terminal Workspace ---
-    let mut ide_workspace_flex = Flex::default().with_label("💻 IDE Workspace").column();
-    ide_workspace_flex.set_margin(4);
-    ide_workspace_flex.set_spacing(6);
-
-    let mut ide_toolbar = Flex::default().row();
-    ide_toolbar.set_spacing(6);
-    let mut open_btn = Button::default().with_label("📂 Open");
-    let mut save_btn = Button::default().with_label("💾 Save");
-    let file_status_label = Frame::default().with_label("No file open");
-    ide_toolbar.fixed(&open_btn, 80);
-    ide_toolbar.fixed(&save_btn, 70);
-    ide_toolbar.resizable(&file_status_label);
-    ide_toolbar.end();
-    ide_workspace_flex.fixed(&ide_toolbar, 34);
-
-    // --- BIG CENTRAL ZONE WITH TABS (Editor, LSP, Functions, Git, AI Ask) ---
-    let ide_center_tabs = Tabs::default();
-
-    // 1. Code Editor View
-    let code_editor_group = Flex::default().with_label("📝 Editor").column();
-    let mut code_editor = TextEditor::default();
-    let code_buffer = TextBuffer::default();
-    code_editor.set_buffer(code_buffer.clone());
-    code_editor.set_text_font(Font::Courier);
-    code_editor.set_text_size(14);
-    code_editor_group.resizable(&code_editor);
-    code_editor_group.end();
-
-    // 2. LSP Diagnostics View
     let lsp_group = Flex::default().with_label("⚙️ LSP").column();
-    let mut lsp_display = TextDisplay::default();
-    let lsp_buffer = TextBuffer::default();
-    lsp_display.set_buffer(lsp_buffer.clone());
-    lsp_display.set_text_font(Font::Courier);
-    lsp_display.set_text_size(13);
-    let mut lsp_buf_mut = lsp_buffer.clone();
-    lsp_buf_mut.set_text("LSP Diagnostics & Language Server Output Ready...\n");
-    lsp_group.resizable(&lsp_display);
+    let mut lsp_disp = TextDisplay::default();
+    let mut lsp_buf = TextBuffer::default();
+    lsp_buf.set_text("LSP Diagnostics & Language Server Output Ready...\n");
+    lsp_disp.set_buffer(lsp_buf.clone());
+    lsp_disp.set_text_font(Font::Courier);
+    lsp_disp.set_text_size(13);
+    lsp_group.resizable(&lsp_disp);
     lsp_group.end();
 
-    // 3. Find Functions View
     let fn_group = Flex::default().with_label("🔍 Functions").column();
-    let mut fn_display = TextDisplay::default();
-    let fn_buffer = TextBuffer::default();
-    fn_display.set_buffer(fn_buffer.clone());
-    fn_display.set_text_font(Font::Courier);
-    fn_display.set_text_size(13);
-    let mut fn_buf_mut = fn_buffer.clone();
-    fn_buf_mut.set_text("Symbol Navigator / Function Outline View...\n");
-    fn_group.resizable(&fn_display);
+    let mut fn_disp = TextDisplay::default();
+    let mut fn_buf = TextBuffer::default();
+    fn_buf.set_text("Symbol Navigator / Function Outline View...\n");
+    fn_disp.set_buffer(fn_buf.clone());
+    fn_disp.set_text_font(Font::Courier);
+    fn_disp.set_text_size(13);
+    fn_group.resizable(&fn_disp);
     fn_group.end();
 
-    // 4. Git & GitHub View
     let git_group = Flex::default().with_label("🐙 Git").column();
-    let mut git_display = TextDisplay::default();
-    let git_buffer = TextBuffer::default();
-    git_display.set_buffer(git_buffer.clone());
-    git_display.set_text_font(Font::Courier);
-    git_display.set_text_size(13);
-    let mut git_buf_mut = git_buffer.clone();
-    git_buf_mut.set_text("Git Status & GitHub Actions Manager...\n");
-    git_group.resizable(&git_display);
+    let mut git_disp = TextDisplay::default();
+    let mut git_buf = TextBuffer::default();
+    git_buf.set_text("Git Status & Repository Summary...\n");
+    git_disp.set_buffer(git_buf.clone());
+    git_disp.set_text_font(Font::Courier);
+    git_disp.set_text_size(13);
+    git_group.resizable(&git_disp);
     git_group.end();
 
-    // 5. AI Asking Workspace View
-    let ai_ask_group = Flex::default().with_label("🤖 AI Ask").column();
-    let mut ai_ask_display = TextDisplay::default();
-    let ai_ask_buffer = TextBuffer::default();
-    ai_ask_display.set_buffer(ai_ask_buffer.clone());
-    ai_ask_display.set_text_font(Font::Helvetica);
-    ai_ask_display.set_text_size(14);
-    let mut ai_ask_buf_mut = ai_ask_buffer.clone();
-    ai_ask_buf_mut.set_text("Ask AI directly about your open code workspace...\n");
-    ai_ask_group.resizable(&ai_ask_display);
-    ai_ask_group.end();
+    ide_tabs.end();
+    ide_tabs.hide();
 
-    ide_center_tabs.end();
-    ide_workspace_flex.resizable(&ide_center_tabs);
+    // Side-by-side AI Chat Panel inside IDE mode
+    let mut ide_chat = TextDisplay::default();
+    ide_chat.set_buffer(chat_buf.clone());
+    ide_chat.set_text_font(Font::Helvetica);
+    ide_chat.set_text_size(13);
+    ide_chat.wrap_mode(WrapMode::AtBounds, 0);
+    ide_chat.hide();
 
-    // Terminal Beneath
-    let mut term_display = TextDisplay::default();
-    let term_buffer = TextBuffer::default();
-    let mut term_buf_mut = term_buffer.clone();
-    term_buf_mut.set_text("Custard Integrated Terminal Ready.\n");
-    term_display.set_buffer(term_buffer.clone());
-    term_display.set_text_font(Font::Courier);
-    term_display.set_text_size(13);
-    term_display.wrap_mode(WrapMode::AtBounds, 0);
-    ide_workspace_flex.fixed(&term_display, 160);
+    render_chat(&mut chat_disp, &mut chat_buf, &data.borrow().messages);
+    big.end();
+    right.resizable(&big);
 
-    let mut term_input_row = Flex::default().row();
-    term_input_row.set_spacing(6);
-    let term_prompt_lbl = Frame::default().with_label("$");
-    term_input_row.fixed(&term_prompt_lbl, 20);
-    let mut term_input = Input::default();
-    term_input.set_text_font(Font::Courier);
-    term_input_row.resizable(&term_input);
-    let mut term_run_btn = Button::default().with_label("Run Shell");
-    term_input_row.fixed(&term_run_btn, 90);
-    term_input_row.end();
-    ide_workspace_flex.fixed(&term_input_row, 36);
+    // Bottom Small Screen (Fixed SMALL_HEIGHT in both modes)
+    let mut small = Flex::default().column();
 
-    ide_workspace_flex.end();
+    // AI Mode Small Box: Prompt Input + Attach + Send
+    let mut chat_box = Flex::default().column();
+    chat_box.set_spacing(6);
+    let mut msg_in = Input::default();
+    chat_box.resizable(&msg_in);
+    let mut send_row = Flex::default().row();
+    let mut share_file_btn = Button::default().with_label("📎");
+    send_row.fixed(&share_file_btn, 40);
+    let send_spacer = Frame::default();
+    send_row.resizable(&send_spacer);
+    let mut send_btn = Button::default().with_label("Send ⏎");
+    send_row.fixed(&send_btn, 95);
+    send_row.end();
+    chat_box.fixed(&send_row, 32);
+    chat_box.end();
+    small.fixed(&chat_box, SMALL_HEIGHT);
 
-    tabs.end();
-    root_flex.resizable(&tabs);
-    root_flex.end();
+    // IDE Mode Small Box: Terminal + Run / Ask AI
+    let mut term_box = Flex::default().column();
+    term_box.set_spacing(4);
+
+    let mut term_disp = TextDisplay::default();
+    let mut term_buf = TextBuffer::default();
+    term_buf.set_text("Terminal & LSP Ready.\n");
+    term_disp.set_buffer(term_buf.clone());
+    term_disp.set_text_font(Font::Courier);
+    term_disp.set_text_size(13);
+    term_disp.wrap_mode(WrapMode::AtBounds, 0);
+    term_box.resizable(&term_disp);
+
+    let mut term_row = Flex::default().row();
+    term_row.set_spacing(6);
+    let mut term_in = Input::default();
+    term_in.set_text_font(Font::Courier);
+    term_row.resizable(&term_in);
+    let mut term_run = Button::default().with_label("Run");
+    term_row.fixed(&term_run, 65);
+    let mut ask_ai_btn = Button::default().with_label("🤖 Ask AI");
+    term_row.fixed(&ask_ai_btn, 85);
+    term_row.end();
+    term_box.fixed(&term_row, 32);
+
+    term_box.end();
+    term_box.hide();
+    small.fixed(&term_box, SMALL_HEIGHT);
+
+    small.end();
+    right.fixed(&small, SMALL_HEIGHT);
+    right.end();
+
+    root.resizable(&right);
+    root.end();
     wind.end();
     wind.make_resizable(true);
     wind.show();
 
-    // Mode Switcher Callback
-    {
-        let mut t_c = tabs;
-        let ai_c = ai_chat_flex;
-        let ide_c = ide_workspace_flex;
-        let mut ai_grp = ai_menu_group;
-        let mut ide_grp = ide_menu_group;
+    let (tx, rx) = app::channel::<AppEvent>();
+    let engine = EngineHandle::spawn(tx);
 
-        mode_menu.set_callback(move |m| match m.value() {
-            0 => {
-                let _ = t_c.set_value(&ai_c);
-                ai_grp.show();
-                ide_grp.hide();
-            }
-            1 => {
-                let _ = t_c.set_value(&ide_c);
-                ai_grp.hide();
-                ide_grp.show();
-            }
-            _ => {}
-        });
-    }
-
-    // Wiring up IDE Sidebar Feature Buttons to the Central Tabs (Cloned to avoid move errors)
     {
-        let mut tabs_c = ide_center_tabs.clone();
-        let lsp_c = lsp_group.clone();
-        lsp_btn.set_callback(move |_| {
-            let _ = tabs_c.set_value(&lsp_c);
-        });
-    }
-    {
-        let mut tabs_c = ide_center_tabs.clone();
-        let fn_c = fn_group.clone();
-        find_fn_btn.set_callback(move |_| {
-            let _ = tabs_c.set_value(&fn_c);
-        });
-    }
-    {
-        let mut tabs_c = ide_center_tabs.clone();
-        let git_c = git_group.clone();
-        git_btn.set_callback(move |_| {
-            let _ = tabs_c.set_value(&git_c);
-        });
-    }
-    {
-        let mut tabs_c = ide_center_tabs.clone();
-        let ai_c = ai_ask_group.clone();
-        ai_ask_btn.set_callback(move |_| {
-            let _ = tabs_c.set_value(&ai_c);
-        });
-    }
-
-    let (sender, receiver) = app::channel::<AppEvent>();
-
-    // File Sharing Button Handler
-    {
-        let msg_in = msg_input.clone();
+        let mut msg = msg_in.clone();
         share_file_btn.set_callback(move |_| {
             if let Some(path) = dialog::file_chooser("Attach File", "*.*", "", true) {
-                let mut msg_in_mut = msg_in.clone();
-                msg_in_mut.set_value(&format!("[Attached: {}]", path));
+                msg.set_value(&format!("[Attached: {}]", path));
             }
         });
     }
 
-    // File Open Handler
+    // Sync editor changes to live LSP
     {
-        let buf = code_buffer.clone();
-        let path_ref = current_file_path.clone();
-        let status = file_status_label.clone();
-        open_btn.set_callback(move |_| {
-            if let Some(path) = dialog::file_chooser("Open Source File", "*.*", "", true) {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    let mut buf_mut = buf.clone();
-                    buf_mut.set_text(&content);
-                    *path_ref.borrow_mut() = Some(path.clone());
-                    let mut status_mut = status.clone();
-                    status_mut.set_label(&format!("Editing: {}", path));
+        let mut buf = code_buf.clone();
+        let buf_for_cb = code_buf.clone();
+        let op = open_path.clone();
+        let ver = doc_version.clone();
+        let eng = engine.clone();
+        buf.add_modify_callback(move |_, inserted, deleted, _, _| {
+            if inserted > 0 || deleted > 0 {
+                if let Some(p) = op.borrow().as_ref() {
+                    let mut v = ver.borrow_mut();
+                    *v += 1;
+                    eng.send(EngineCommand::LspChangeFile {
+                        path: p.clone(),
+                        version: *v,
+                        text: buf_for_cb.text(),
+                    });
                 }
             }
         });
     }
 
-    // File Save Handler
+    // Mode Switch (AI Chat <-> IDE) — Keeps identical panel dimensions
     {
-        let buf = code_buffer.clone();
-        let path_ref = current_file_path.clone();
-        let status = file_status_label.clone();
-        save_btn.set_callback(move |_| {
-            let path = if let Some(p) = path_ref.borrow().as_ref() {
-                p.clone()
+        let ( m, mut am, mut im) = (menu.clone(), ai_menu.clone(), ide_menu.clone());
+        let ( b, mut cd, mut it, mut ic) = (
+            big.clone(),
+            chat_disp.clone(),
+            ide_tabs.clone(),
+            ide_chat.clone(),
+        );
+        let ( s, mut cb, mut tb, mut w) = (
+            small.clone(),
+            chat_box.clone(),
+            term_box.clone(),
+            wind.clone(),
+        );
+        switch.set_callback(move |c| {
+            if c.value() == 0 {
+                am.show();
+                im.hide();
+                cd.show();
+                it.hide();
+                ic.hide();
+                b.resizable(&cd);
+                cb.show();
+                tb.hide();
             } else {
-                match dialog::file_chooser("Save File As", "*.*", "", false) {
-                    Some(p) => {
-                        *path_ref.borrow_mut() = Some(p.clone());
-                        p
+                am.hide();
+                im.show();
+                cd.hide();
+                it.show();
+                b.resizable(&it);
+                cb.hide();
+                tb.show();
+            }
+            m.recalc();
+            b.recalc();
+            s.recalc();
+            w.redraw();
+        });
+    }
+
+    // Toggle AI Side Panel on IDE Side
+    {
+        let (mut b, it, mut ic, mut w) = (
+            big.clone(),
+            ide_tabs.clone(),
+            ide_chat.clone(),
+            wind.clone(),
+        );
+        ide_ai_btn.set_callback(move |_| {
+            if ic.visible() {
+                ic.hide();
+            } else {
+                ic.show();
+                b.fixed(&ic, 380);
+            }
+            b.resizable(&it);
+            b.recalc();
+            w.redraw();
+        });
+    }
+
+    // IDE Toolbox: Git, LSP, Functions, File, Save, Music
+    {
+        let mut tb = term_buf.clone();
+        let mut st = status_lbl.clone();
+        let mut gd = git_disp.clone();
+        let mut gb = git_buf.clone();
+        let mut tabs = ide_tabs.clone();
+        let git_tab = git_group.clone();
+        git_btn.set_callback(move |_| {
+            let out = run_git_command(&["status", "-sb"]);
+            let log = run_git_command(&["log", "-n", "5", "--oneline"]);
+            let combined = format!("=== STATUS ===\n{}\n\n=== RECENT COMMITS ===\n{}", out.trim(), log.trim());
+            tb.append(&format!("\n[Git]\n{}\n", out.trim()));
+            gb.set_text(&combined);
+            gd.set_insert_position(gb.length());
+            gd.show_insert_position();
+            let _ = tabs.set_value(&git_tab);
+            st.set_label("Git: checked");
+        });
+    }
+    {
+        let eng = engine.clone();
+        let mut st = status_lbl.clone();
+        let mut tabs = ide_tabs.clone();
+        let lsp_tab = lsp_group.clone();
+        lsp_btn.set_callback(move |_| {
+            let dir = std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| ".".to_string());
+            st.set_label("LSP: starting...");
+            let _ = tabs.set_value(&lsp_tab);
+            eng.send(EngineCommand::StartLsp { workspace_dir: dir });
+        });
+    }
+    {
+        let cb = code_buf.clone();
+        let mut fd = fn_disp.clone();
+        let mut fb = fn_buf.clone();
+        let mut tabs = ide_tabs.clone();
+        let fn_tab = fn_group.clone();
+        find_fn_btn.set_callback(move |_| {
+            let symbols = find_functions_in_code(&cb.text());
+            fb.set_text(&symbols.join("\n"));
+            fd.set_insert_position(fb.length());
+            fd.show_insert_position();
+            let _ = tabs.set_value(&fn_tab);
+        });
+    }
+    {
+        let (mut cb, op, ver, mut st, eng) = (
+            code_buf.clone(),
+            open_path.clone(),
+            doc_version.clone(),
+            status_lbl.clone(),
+            engine.clone(),
+        );
+        let mut tabs = ide_tabs.clone();
+        let ed_tab = editor_group.clone();
+        file_btn.set_callback(move |_| {
+            if let Some(p) = dialog::file_chooser("Open File", "*.*", "", true) {
+                match fs::read_to_string(&p) {
+                    Ok(txt) => {
+                        cb.set_text(&txt);
+                        *op.borrow_mut() = Some(p.clone());
+                        *ver.borrow_mut() = 1;
+                        st.set_label(&p);
+                        let _ = tabs.set_value(&ed_tab);
+                        eng.send(EngineCommand::LspOpenFile { path: p, text: txt });
                     }
-                    None => return,
-                }
-            };
-            let _ = fs::write(&path, buf.text());
-            let mut status_mut = status.clone();
-            status_mut.set_label(&format!("Saved: {}", path));
-        });
-    }
-
-    // Terminal runner
-    {
-        let t_in = term_input.clone();
-        let t_buf = term_buffer.clone();
-        let s = sender;
-        term_run_btn.set_callback(move |_| {
-            let cmd = t_in.value().trim().to_string();
-            if !cmd.is_empty() {
-                let mut mut_t_in = t_in.clone();
-                mut_t_in.set_value("");
-                let mut t_buf_mut = t_buf.clone();
-                t_buf_mut.append(&format!("$ {}\n", cmd));
-                spawn_shell_command(cmd, s);
-            }
-        });
-    }
-
-    // Chat History Selector Callback
-    {
-        let data_c = data.clone();
-        let disp = chat_display.clone();
-        let buf = chat_buffer.clone();
-        let chat_file_c = current_chat_file.clone();
-        chat_history_menu.set_callback(move |m| {
-            let idx = m.value();
-            if idx == 0 {
-                let filename = format!(
-                    "chat_{}.json",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs()
-                );
-                *chat_file_c.borrow_mut() = filename.clone();
-                let new_msgs = vec![Message {
-                    role: "system".to_owned(),
-                    content: json!("You are a helpful assistant."),
-                }];
-                save_chat_to_disk(&filename, &new_msgs);
-                data_c.borrow_mut().messages = new_msgs;
-                let mut disp_mut = disp.clone();
-                let mut buf_mut = buf.clone();
-                render_messages(&mut disp_mut, &mut buf_mut, &data_c.borrow().messages);
-            } else if let Some(text) = m.text(idx) {
-                if let Some(msgs) = load_chat_from_disk(&text) {
-                    *chat_file_c.borrow_mut() = text;
-                    data_c.borrow_mut().messages = msgs;
-                    let mut disp_mut = disp.clone();
-                    let mut buf_mut = buf.clone();
-                    render_messages(&mut disp_mut, &mut buf_mut, &data_c.borrow().messages);
+                    Err(e) => {
+                        let msg = format!("Failed to open {}: {}", p, e);
+                        st.set_label(&msg);
+                        dialog::alert_default(&msg);
+                    }
                 }
             }
         });
     }
+    {
+        let (cb, op, mut st) = (code_buf.clone(), open_path.clone(), status_lbl.clone());
+        save_btn.set_callback(move |_| {
+            let path = op.borrow().clone().or_else(|| {
+                let p = dialog::file_chooser("Save As", "*.*", "", false)?;
+                *op.borrow_mut() = Some(p.clone());
+                Some(p)
+            });
+            if let Some(p) = path {
+                match fs::write(&p, cb.text()) {
+                    Ok(()) => st.set_label(&format!("Saved: {}", p)),
+                    Err(e) => {
+                        let msg = format!("Failed to save {}: {}", p, e);
+                        st.set_label(&msg);
+                        dialog::alert_default(&msg);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let (mut st, eng) = (status_lbl.clone(), engine.clone());
+        music_btn.set_callback(move |_| {
+            if let Some(p) = dialog::file_chooser("Play Music", "*.{mp3,wav,ogg,flac}", "", false) {
+                st.set_label(&format!("🎵 {}", p));
+                let cmd = if cfg!(target_os = "macos") {
+                    format!("afplay \"{}\"", p)
+                } else if cfg!(windows) {
+                    format!("start \"\" \"{}\"", p)
+                } else {
+                    format!("ffplay -nodisp -autoexit \"{}\"", p)
+                };
+                eng.send(EngineCommand::RunShell(cmd));
+            }
+        });
+    }
 
-    // Send Chat Message
-    let trigger_send = {
-        let data_c = data.clone();
-        let msg_in = msg_input.clone();
-        let url_in = url_input.clone();
-        let key_in = key_input.clone();
-        let model_in = model_input.clone();
-        let disp = chat_display.clone();
-        let buf = chat_buffer.clone();
-        let chat_file_c = current_chat_file.clone();
-        let s = sender;
+    // Shared AI Send Function
+    let send_ai = {
+        let (d, ki, ui, mi, si, chat_file, eng) = (
+            data.clone(),
+            key_in.clone(),
+            url_in.clone(),
+            model_in.clone(),
+            sys_in.clone(),
+            current_chat_file.clone(),
+            engine.clone(),
+        );
+        let (inf, discard, mut sb, mut aib, mut st) = (
+            in_flight.clone(),
+            discard_next_chat_result.clone(),
+            send_btn.clone(),
+            ask_ai_btn.clone(),
+            status_lbl.clone(),
+        );
+        let (mut cd, mut ic, mut cb) = (chat_disp.clone(), ide_chat.clone(), chat_buf.clone());
 
-        move || {
-            let text = msg_in.value().trim().to_string();
-            if text.is_empty() {
+        move |prompt: String| {
+            if prompt.trim().is_empty() {
                 return;
             }
-
-            {
-                let mut d = data_c.borrow_mut();
-                d.api_url = url_in.value();
-                d.api_key = key_in.value();
-                d.model = model_in.value();
+            if *inf.borrow() {
+                st.set_label("Wait for current AI reply...");
+                return;
             }
+            *inf.borrow_mut() = true;
+            *discard.borrow_mut() = false;
+            sb.deactivate();
+            aib.deactivate();
 
-            let (url, key, model, history, format) = {
-                let mut d = data_c.borrow_mut();
-                d.messages.push(Message {
-                    role: "user".to_owned(),
-                    content: json!(text),
+            let snapshot: SavedData = {
+                let mut state = d.borrow_mut();
+                state.api_key = ki.value();
+                state.api_url = ui.value();
+                state.model = mi.value();
+                let sys_prompt = si.value();
+                state.system_prompt = sys_prompt.clone();
+                sync_system_prompt(&mut state.messages, &sys_prompt);
+                state.messages.push(Message {
+                    role: "user".into(),
+                    content: json!(prompt.trim()),
                 });
-                save_chat_to_disk(&chat_file_c.borrow(), &d.messages);
-                let mut disp_mut = disp.clone();
-                let mut buf_mut = buf.clone();
-                render_messages(&mut disp_mut, &mut buf_mut, &d.messages);
-                (
-                    d.api_url.clone(),
-                    d.api_key.clone(),
-                    d.model.clone(),
-                    d.messages.clone(),
-                    d.endpoint_format.clone(),
-                )
+                save_chat_to_disk(&chat_file.borrow(), &state.messages);
+                save_to_disk(&state);
+                render_chat(&mut cd, &mut cb, &state.messages);
+                render_chat(&mut ic, &mut cb, &state.messages);
+                state.clone()
             };
 
-            let mut msg_in_mut = msg_in.clone();
-            msg_in_mut.set_value("");
-            thread::spawn(move || {
-                let res = send_chat_request(&url, &key, &model, &history, &format);
-                s.send(AppEvent::ChatResult(res));
+            eng.send(EngineCommand::SendChat {
+                url: snapshot.api_url,
+                api_key: snapshot.api_key,
+                model: snapshot.model,
+                messages: snapshot.messages,
+                format: snapshot.endpoint_format,
+                enable_tools: snapshot.enable_local_tools,
             });
         }
     };
 
+    // Send from AI Chat Input (Button + Enter)
     {
-        let send_fn = trigger_send.clone();
-        send_btn.set_callback(move |_| send_fn());
+        let (mut inp, mut f) = (msg_in.clone(), send_ai.clone());
+        send_btn.set_callback(move |_| {
+            let t = inp.value();
+            inp.set_value("");
+            f(t);
+        });
     }
     {
-        let send_fn = trigger_send;
-        msg_input.handle(move |_, ev| {
+        let (mut inp, mut f) = (msg_in.clone(), send_ai.clone());
+        msg_in.handle(move |_, ev| {
             if ev == Event::KeyDown && app::event_key() == Key::Enter {
-                let fn_mut = send_fn.clone();
-                fn_mut();
+                let t = inp.value();
+                inp.set_value("");
+                f(t);
                 true
             } else {
                 false
@@ -600,67 +649,266 @@ pub fn run_app() {
         });
     }
 
-    // Theme Selector Callback
+    // Ask AI from IDE Side
     {
-        let wind_c = wind.clone();
-        let root_c = root_flex.clone();
-        let menu_c = menu_bar.clone();
-        let chat_disp_c = chat_display.clone();
-        let term_disp_c = term_display.clone();
-        let editor_c = code_editor.clone();
+        let (mut ti, cb, mut b, mut ic, mut f, mut w) = (
+            term_in.clone(),
+            code_buf.clone(),
+            big.clone(),
+            ide_chat.clone(),
+            send_ai,
+            wind.clone(),
+        );
+        ask_ai_btn.set_callback(move |_| {
+            if !ic.visible() {
+                ic.show();
+                b.fixed(&ic, 380);
+                b.recalc();
+                w.redraw();
+            }
+            let q = ti.value().trim().to_string();
+            ti.set_value("");
+            let code = cb.text();
+            let prompt = if code.trim().is_empty() {
+                q
+            } else if q.is_empty() {
+                format!("Review this code:\n```\n{}\n```", code)
+            } else {
+                format!("{}\n\nCode:\n```\n{}\n```", q, code)
+            };
+            f(prompt);
+        });
+    }
 
-        theme_choice.set_callback(move |choice| {
-            let p = palette_for(choice.value());
-            let mut w = wind_c.clone();
-            let mut r = root_c.clone();
-            let mut mb = menu_c.clone();
-            let mut cd = chat_disp_c.clone();
-            let mut td = term_disp_c.clone();
-            let mut ed = editor_c.clone();
+    // Run Shell Command from IDE Bottom Bar
+    {
+        let (mut ti, eng) = (term_in.clone(), engine);
+        term_run.set_callback(move |_| {
+            let c = ti.value().trim().to_string();
+            if !c.is_empty() {
+                ti.set_value("");
+                eng.send(EngineCommand::RunShell(c));
+            }
+        });
+    }
 
+    // Clear Chat
+    {
+        let (d, inf, discard, chat_file, mut cd, mut ic, mut cb) = (
+            data.clone(),
+            in_flight.clone(),
+            discard_next_chat_result.clone(),
+            current_chat_file.clone(),
+            chat_disp.clone(),
+            ide_chat.clone(),
+            chat_buf.clone(),
+        );
+        clear_btn.set_callback(move |_| {
+            let mut state = d.borrow_mut();
+            if *inf.borrow() {
+                *discard.borrow_mut() = true;
+            }
+            let system_prompt = state.system_prompt.clone();
+            state.messages.clear();
+            state.messages.push(Message {
+                role: "system".into(),
+                content: json!(system_prompt),
+            });
+            save_chat_to_disk(&chat_file.borrow(), &state.messages);
+            save_to_disk(&state);
+            render_chat(&mut cd, &mut cb, &state.messages);
+            render_chat(&mut ic, &mut cb, &state.messages);
+        });
+    }
+
+    // Chat History
+    {
+        let (d, chat_file, mut menu, mut cd, mut ic, mut cb) = (
+            data.clone(),
+            current_chat_file.clone(),
+            chat_history_menu.clone(),
+            chat_disp.clone(),
+            ide_chat.clone(),
+            chat_buf.clone(),
+        );
+        menu.set_callback(move |choice| {
+            let idx = choice.value();
+            if idx == 0 {
+                let filename = format!(
+                    "chat_{}.json",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                );
+                let mut state = d.borrow_mut();
+                let messages = vec![Message {
+                    role: "system".to_owned(),
+                    content: json!(state.system_prompt.clone()),
+                }];
+                state.messages = messages.clone();
+                *chat_file.borrow_mut() = filename.clone();
+                save_chat_to_disk(&filename, &messages);
+                save_to_disk(&state);
+                render_chat(&mut cd, &mut cb, &state.messages);
+                render_chat(&mut ic, &mut cb, &state.messages);
+            } else if let Some(filename) = choice.text(idx) {
+                if let Some(messages) = load_chat_from_disk(&filename) {
+                    let mut state = d.borrow_mut();
+                    state.messages = messages.clone();
+                    *chat_file.borrow_mut() = filename.clone();
+                    save_to_disk(&state);
+                    render_chat(&mut cd, &mut cb, &state.messages);
+                    render_chat(&mut ic, &mut cb, &state.messages);
+                }
+            }
+
+            let mut choices = vec!["➕ New Chat".to_owned()];
+            for name in list_saved_chats() {
+                if !choices.contains(&name) {
+                    choices.push(name);
+                }
+            }
+            choice.clear();
+            choice.add_choice(&choices.join("|"));
+            choice.set_value(idx);
+        });
+    }
+
+    // Theme Selector using ThemePalette from colors.rs
+    {
+        let (mut w, mut r, mut m, mut cd, mut ic, mut ed, mut td, mut ld, mut fd, mut gd) = (
+            wind.clone(),
+            root.clone(),
+            menu.clone(),
+            chat_disp.clone(),
+            ide_chat.clone(),
+            editor.clone(),
+            term_disp.clone(),
+            lsp_disp.clone(),
+            fn_disp.clone(),
+            git_disp.clone(),
+        );
+        let (mut mi, mut ti, mut sb, mut trb, mut aib) = (
+            msg_in.clone(),
+            term_in.clone(),
+            send_btn.clone(),
+            term_run.clone(),
+            ask_ai_btn.clone(),
+        );
+        theme_choice.set_callback(move |c| {
+            let p = palette_for(c.value());
             w.set_color(p.bg);
             r.set_color(p.bg);
-            mb.set_color(p.panel_bg);
+            m.set_color(p.panel_bg);
+
             cd.set_color(p.chat_bg);
             cd.set_text_color(p.primary_text);
-            td.set_color(p.terminal_bg);
-            td.set_text_color(p.terminal_normal_text);
+            cd.set_selection_color(p.selection);
+
+            ic.set_color(p.chat_bg);
+            ic.set_text_color(p.primary_text);
+            ic.set_selection_color(p.selection);
+
             ed.set_color(p.editor_bg);
             ed.set_text_color(p.primary_text);
+            ed.set_selection_color(p.selection);
+
+            ld.set_color(p.terminal_bg);
+            ld.set_text_color(p.terminal_normal_text);
+            ld.set_selection_color(p.terminal_selection);
+            fd.set_color(p.terminal_bg);
+            fd.set_text_color(p.terminal_normal_text);
+            fd.set_selection_color(p.terminal_selection);
+            gd.set_color(p.terminal_bg);
+            gd.set_text_color(p.terminal_normal_text);
+            gd.set_selection_color(p.terminal_selection);
+
+            td.set_color(p.terminal_bg);
+            td.set_text_color(p.terminal_normal_text);
+            td.set_selection_color(p.terminal_selection);
+
+            mi.set_color(p.input_bg);
+            mi.set_text_color(p.input_text);
+            ti.set_color(p.input_bg);
+            ti.set_text_color(p.input_text);
+
+            sb.set_color(p.send_button);
+            sb.set_label_color(p.send_button_text);
+            trb.set_color(p.primary_button);
+            trb.set_label_color(p.primary_button_text);
+            aib.set_color(p.secondary_button);
+            aib.set_label_color(p.secondary_button_text);
+
             w.redraw();
         });
     }
     theme_choice.do_callback();
 
-    let chat_file_ref = current_chat_file;
+    // Main Event Loop
     while app.wait() {
-        if let Some(event) = receiver.recv() {
-            match event {
-                AppEvent::ChatResult(result) => {
-                    let mut d = data.borrow_mut();
-                    match result {
-                        Ok(reply) => d.messages.push(Message {
-                            role: "assistant".to_owned(),
+        if let Some(ev) = rx.recv() {
+            match ev {
+                AppEvent::ChatResult(res) => {
+                    let was_in_flight = std::mem::replace(&mut *in_flight.borrow_mut(), false);
+                    send_btn.activate();
+                    ask_ai_btn.activate();
+
+                    if *discard_next_chat_result.borrow() {
+                        *discard_next_chat_result.borrow_mut() = false;
+                        continue;
+                    }
+
+                    if !was_in_flight {
+                        continue;
+                    }
+
+                    let mut state = data.borrow_mut();
+                    match res {
+                        Ok(reply) => state.messages.push(Message {
+                            role: "assistant".into(),
                             content: json!(reply),
                         }),
-                        Err(err) => d.messages.push(Message {
-                            role: "system".to_owned(),
+                        Err(err) => state.messages.push(Message {
+                            role: "system".into(),
                             content: json!(format!("⚠️ {}", err)),
                         }),
                     }
-                    save_chat_to_disk(&chat_file_ref.borrow(), &d.messages);
-                    save_to_disk(&d);
-                    let mut chat_disp_mut = chat_display.clone();
-                    let mut chat_buf_mut = chat_buffer.clone();
-                    render_messages(&mut chat_disp_mut, &mut chat_buf_mut, &d.messages);
+                    save_chat_to_disk(&current_chat_file.borrow(), &state.messages);
+                    save_to_disk(&state);
+                    render_chat(&mut chat_disp, &mut chat_buf, &state.messages);
+                    render_chat(&mut ide_chat, &mut chat_buf, &state.messages);
                 }
-                AppEvent::TerminalOutput(output) => {
-                    let mut term_buf_mut = term_buffer.clone();
-                    term_buf_mut.append(&format!("{}\n", output));
-                    let len = term_buf_mut.length();
-                    let mut term_disp_mut = term_display.clone();
-                    term_disp_mut.set_insert_position(len);
-                    term_disp_mut.show_insert_position();
+
+                AppEvent::ToolActivity(msg) => {
+                    status_lbl.set_label(&msg);
+                    term_buf.append(&format!("{}\n", msg));
+                }
+                AppEvent::TerminalOutput(out) => {
+                    term_buf.append(&format!("{}\n", out));
+                    term_disp.set_insert_position(term_buf.length());
+                    term_disp.show_insert_position();
+                }
+                AppEvent::LspStatus(msg) => {
+                    status_lbl.set_label(&msg);
+                    term_buf.append(&format!("[LSP] {}\n", msg));
+                }
+                AppEvent::LspDiagnostics { uri, diagnostics } => {
+                    if !diagnostics.is_empty() {
+                        term_buf.append(&format!("\n[LSP: {}]\n", uri));
+                        lsp_buf.append(&format!("\n[LSP: {}]\n", uri));
+                        for d in diagnostics {
+                            term_buf.append(&format!("  Line {}: {}\n", d.line, d.message));
+                            lsp_buf.append(&format!("  Line {}: {}\n", d.line, d.message));
+                        }
+                        lsp_disp.set_insert_position(lsp_buf.length());
+                        lsp_disp.show_insert_position();
+                    }
+                }
+                AppEvent::FileUpdatedByAi { path, content } => {
+                    if open_path.borrow().as_deref() == Some(path.as_str()) {
+                        code_buf.set_text(&content);
+                    }
                 }
             }
         }

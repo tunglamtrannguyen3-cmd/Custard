@@ -1,3 +1,4 @@
+// src/colors.rs
 use fltk::enums::Color;
 
 #[derive(Clone, Copy)]

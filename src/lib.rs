@@ -1,6 +1,5 @@
-pub mod api;
+// src/lib.rs
+// src/lib.rs
 pub mod colors;
-pub mod models;
-pub mod storage;
-pub mod ui;
 pub mod engine;
+pub mod ui;
